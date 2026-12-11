@@ -189,11 +189,12 @@ echo "host_tool=$(git -C <checkout> rev-parse --short=12 HEAD)"
 REMOTE
 ```
 
-`--only` matters: a bare `update` also fetches freebsd-ports from the
-network and fast-forwards the env's freebsd-ports, an upstream bump this
-deploy was not asked for. **Never** run it without `--only`, and never pass
-`--force` — `update` refuses a checkout with uncommitted changes, and those
-are someone's work.
+Run it exactly as above. `--only` keeps the deploy off the network: a bare
+`update` also fetches freebsd-ports to report how far behind the env is.
+**Never** pass `--freebsd-ref` or `--only freebsd-ports`: moving an env's
+FreeBSD tree can rebuild much of it, and it is the operator's decision, not
+a deploy's. Never pass `--force` — `update` refuses a checkout with
+uncommitted changes, and those are someone's work.
 
 **HALT if `update_rc` is not 0.** Report the tail verbatim.
 

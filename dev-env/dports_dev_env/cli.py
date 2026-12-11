@@ -48,6 +48,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create.add_argument("--backend", default="chroot", help="Backend name (default: chroot)")
     create.add_argument("--freebsd-branch", help="Override FreeBSD branch (default: derived from target)")
+    create.add_argument("--freebsd-ref", metavar="COMMIT",
+                        help="Start freebsd-ports at this commit of its branch "
+                             "(default: the branch tip)")
     create.add_argument("--dports-branch", help="Override DPorts branch (default: from config)")
     create.add_argument("--shell", action="store_true", help="Enter the shell after creation succeeds")
     create.add_argument(
@@ -106,13 +109,25 @@ def build_parser() -> argparse.ArgumentParser:
     status = subparsers.add_parser("status", help="Print one environment's state as a single JSON line")
     status.add_argument("name", help="Environment name")
 
-    update_ = subparsers.add_parser("update", help="Refresh repo mirrors and fast-forward the env's git checkouts")
+    update_ = subparsers.add_parser(
+        "update",
+        help="Fast-forward the env's DeltaPorts and polytropos checkouts; "
+             "freebsd-ports moves only when asked")
     update_.add_argument("--force", action="store_true",
-                         help="Pull even when the env's checkouts have uncommitted changes")
+                         help="Update even when the env's checkouts have uncommitted "
+                              "changes, or move freebsd-ports over commits of its own")
     update_.add_argument("--only", action="append", metavar="REPO",
                          choices=["DeltaPorts", "polytropos", "freebsd-ports"],
-                         help="Refresh and fast-forward only this repo "
-                              "(repeatable); default: all of them")
+                         help="Update only this repo (repeatable); default: DeltaPorts "
+                              "and polytropos, with freebsd-ports fetched but not moved. "
+                              "Naming freebsd-ports moves it to the branch tip")
+    update_.add_argument("--freebsd-ref", metavar="COMMIT",
+                         help="Move freebsd-ports to this commit of the env's branch, "
+                              "forwards or back, or to 'tip'. Without --only, nothing "
+                              "else is updated")
+    update_.add_argument("--dry-run", action="store_true",
+                         help="With --freebsd-ref or --only freebsd-ports: show what "
+                              "the move would bring and change nothing")
     update_.add_argument("name", help="Environment name")
 
     rebase_ = subparsers.add_parser(
@@ -239,15 +254,20 @@ def cmd_list(_args: argparse.Namespace) -> int:
     config = load_config()
     validate_cache_root(config.cache_root)
     store = EnvironmentStore(config)
+    from .update import checkout_info
     for env_dir, env_info in store.list_infos():
         mount_status = "mounted" if mounts_under(env_dir / "root") else "unmounted"
-        print(f"{env_info.name}\t{env_info.backend}\t{env_info.target}\t{env_info.origin}\t{mount_status}\t{env_info.status}")
+        # Which FreeBSD tree each env is on, and how far behind its branch as
+        # of its last fetch: envs move only when asked (poly-xsab).
+        freebsd = checkout_info(store.writable_dir(env_info.name) / FREEBSD_RELATIVE, dirty=False) or {}
+        behind = freebsd.get("behind")
+        print(f"{env_info.name}\t{env_info.backend}\t{env_info.target}\t{env_info.origin}\t{mount_status}\t{env_info.status}"
+              f"\tfreebsd={freebsd.get('commit') or '-'}\tbehind={'-' if behind is None else behind}")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     import json
-    import subprocess
     require_root()
     config = load_config()
     validate_cache_root(config.cache_root)
@@ -256,26 +276,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     env_dir = store.env_dir(args.name)
     root_mounted = bool(mounts_under(state.root_dir))
     writable = store.writable_dir(args.name)
+    from .update import checkout_info
 
-    # Per-repo git status (branch + short HEAD) for repos that live in
-    # the env's writable overlay. Best-effort: missing or broken repos
-    # are reported as null.
-    def _git_info(repo_rel: str) -> dict | None:
-        repo = writable / repo_rel
-        if not (repo / ".git").exists():
-            return None
-        def _run(*args: str) -> str:
-            r = subprocess.run(
-                ["git", "-C", str(repo)] + list(args),
-                text=True, capture_output=True,
-            )
-            return r.stdout.strip() if r.returncode == 0 else ""
-        return {
-            "branch": _run("rev-parse", "--abbrev-ref", "HEAD"),
-            "commit": _run("rev-parse", "--short=12", "HEAD"),
-            "dirty": bool(_run("status", "--porcelain")),
-        }
-
+    # Per-repo git status for repos that live in the env's writable overlay.
+    # Best-effort: missing or broken repos are reported as null.
     print(json.dumps({
         "name": state.name,
         "target": state.target,
@@ -285,9 +289,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         "oracle_profile": state.oracle_profile,
         "root_mounted": root_mounted,
         "env_dir": str(env_dir),
-        "deltaports": _git_info(PORTS_MAIN_RELATIVE),
-        "polytropos": _git_info(TOOL_RELATIVE),
-        "freebsd_ports": _git_info(FREEBSD_RELATIVE),
+        "deltaports": checkout_info(writable / PORTS_MAIN_RELATIVE),
+        "polytropos": checkout_info(writable / TOOL_RELATIVE),
+        "freebsd_ports": checkout_info(writable / FREEBSD_RELATIVE),
     }))
     return 0
 
@@ -298,9 +302,9 @@ def cmd_update(args: argparse.Namespace) -> int:
     validate_cache_root(config.cache_root)
     store = EnvironmentStore(config)
     from .update import update_env
-    update_env(config, store, args.name, force=args.force,
-               only=getattr(args, "only", None))
-    return 0
+    return update_env(config, store, args.name, force=args.force,
+                      only=getattr(args, "only", None),
+                      freebsd_ref=args.freebsd_ref, dry_run=args.dry_run)
 
 
 def cmd_rebase(args: argparse.Namespace) -> int:
@@ -920,6 +924,7 @@ def cmd_create(args: argparse.Namespace) -> int:
         tool_root=Path(args.tool_root) if args.tool_root else default_tool_root(),
         backend=args.backend,
         freebsd_branch=args.freebsd_branch,
+        freebsd_ref=args.freebsd_ref,
         dports_branch=args.dports_branch or config.dports_branch,
         allow_dirty=args.allow_dirty,
         no_initial_compose=args.no_initial_compose,

@@ -12,7 +12,7 @@ Current scope:
 - polytropos source: cached mirror of your own tool checkout plus an env-local
   checkout at `/work/polytropos`, on whatever branch the host checkout is on
 - FreeBSD ports source: persistent mirror plus env-local git checkout for the
-  target branch
+  target branch, which stays on its commit until you move it (see Update)
 - DPorts source: persistent mirror, exported into the env and used as
   `--lock-root`
 - Host distfiles: mounted into the env at `/usr/distfiles` by default so
@@ -63,6 +63,11 @@ This will:
 If initial compose fails, the command returns non-zero but the environment remains
 `ready` for inspection and shell entry.
 
+FreeBSD ports starts at the tip of the target's branch. `--freebsd-ref COMMIT`
+starts it at that commit of the branch instead, for instance the one another
+builder's env is on (`dev-env list` shows each env's). A commit that is not on
+the branch is refused before anything is created.
+
 ## Enter Later
 
 ```bash
@@ -86,6 +91,53 @@ Touched origins under `ports/<category>/<port>/...` are recorded in:
 ```text
 /work/.dports-dev-touched-origins
 ```
+
+## Update
+
+```bash
+sudo bin/dportsv3 dev-env update 2026Q4
+```
+
+This fast-forwards the env's DeltaPorts (`/work/ports-main`) and polytropos
+checkouts from the host checkouts the env was created from; pull those first.
+`--only DeltaPorts` or `--only polytropos` narrows it to one.
+
+FreeBSD ports does not move. A bump of the upstream tree can rebuild much of
+what the env builds, so `update` only fetches it and says where the env was
+left and how far behind its branch that is:
+
+```text
+INFO:   freebsd-ports: left at 3f1c0a9d2b7e (branch 2026Q4), 212 commit(s) behind; --freebsd-ref to move it
+```
+
+`dev-env status` reports the same per checkout (`behind`, and `fetched_at`,
+since the count is only as fresh as the last fetch), and `dev-env list` shows
+each env's FreeBSD commit and count.
+
+Moving it is a decision of its own:
+
+```bash
+sudo bin/dportsv3 dev-env update --freebsd-ref tip --dry-run 2026Q4   # what the move would bring
+sudo bin/dportsv3 dev-env update --freebsd-ref tip 2026Q4             # the branch tip
+sudo bin/dportsv3 dev-env update --freebsd-ref 1a2b3c4d5e6f 2026Q4    # a commit, forwards or back
+```
+
+The commit must be on the env's branch, and the branch stays checked out,
+which compose requires. The move is refused, leaving freebsd-ports where it
+was, while a job, a dsynth run or any other process (an open `shell` too) is
+using the env, and when the checkout has uncommitted changes or commits of its
+own. `--force` overrides those last two: uncommitted changes survive unless the
+move changes the same file, in which case it is still refused, and the
+commits stay in the reflog.
+`--dry-run` counts the commits and the ports touched, says whether `Mk/`
+changed (which reaches every port), and lists the touched ports DeltaPorts
+overlays; it cannot count the rebuild, which dsynth decides. The composed tree
+stays on the old commit until the next full compose (`regen`).
+
+Overlays are written against whatever FreeBSD tree the DeltaPorts side builds
+with, so an env held far behind composes overlays meant for a newer upstream.
+Move envs deliberately, and keep the ones that build the same DeltaPorts
+branch on the same commit.
 
 ## Destroy
 

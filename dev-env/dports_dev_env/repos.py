@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import DevEnvConfig
-from .errors import CommandError
+from .errors import CommandError, UsageError
 from .locks import CacheLock
 from .log import info, step_timer, subphase
 
@@ -86,6 +86,34 @@ class RepoCache:
             if result.returncode == 0:
                 return ref
         raise CommandError(f"branch not found in {label} mirror: {branch}")
+
+    def resolve_on_branch(self, label: str, mirror: Path, branch: str, ref: str) -> str:
+        """The commit ``ref`` names in ``mirror``, refused unless it is on ``branch``.
+
+        ``tip`` is the branch's head. compose only checks that the checkout's
+        branch has the target's name, so a commit of another line would pass
+        under the right one; this check is what keeps the content on it.
+        """
+        if ref.startswith("-"):
+            raise UsageError(f"{label}: not a commit: {ref}")
+        branch_ref = self.resolve_ref(label, mirror, branch)
+        found = subprocess.run(
+            ["git", "--git-dir", str(mirror), "rev-parse", "--verify", "--quiet",
+             f"{branch_ref if ref == 'tip' else ref}^{{commit}}"],
+            text=True, capture_output=True,
+        )
+        if found.returncode != 0:
+            raise UsageError(f"{label}: no commit {ref} in the mirror")
+        commit = found.stdout.strip()
+        on_branch = subprocess.run(
+            ["git", "--git-dir", str(mirror), "merge-base", "--is-ancestor", commit, branch_ref],
+            text=True, capture_output=True,
+        )
+        if on_branch.returncode == 1:
+            raise UsageError(f"{label}: {ref} ({commit[:12]}) is not on branch {branch}")
+        if on_branch.returncode != 0:
+            raise CommandError(f"{label}: cannot tell whether {commit[:12]} is on {branch}: {on_branch.stderr.strip()}")
+        return commit
 
     def run(self, command: list[str]) -> None:
         result = subprocess.run(command, text=True)

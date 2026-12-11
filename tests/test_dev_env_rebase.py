@@ -542,6 +542,16 @@ def test_the_envs_own_mounts_are_not_busy(world):
     assert rebase.busy_findings(world.load(), world.env_dir) == []
 
 
+def test_a_foreign_mount_blocks_an_unmount_not_a_change_to_the_trees(world):
+    """update moving freebsd-ports asks only whether something uses the env."""
+    foreign_mount(world)
+    worker_mounts(world)
+    findings = rebase.busy_findings(world.load(), world.env_dir, unmounting=False)
+    assert findings == ["2 dsynth worker mount(s) under /work/dsynth/build: "
+                        "dsynth is running, or a crashed run left them"]
+    assert len(rebase.busy_findings(world.load(), world.env_dir)) == 2
+
+
 def test_holders_are_listed_once_per_process_and_capped(world):
     root = str(world.root.resolve())
     world.holders = [[holder(pid=str(n), fd=fd, path=root) for n in range(12) for fd in ("root", "wd")]]

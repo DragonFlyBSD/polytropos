@@ -269,8 +269,13 @@ def mounts_at_or_below(mounts: list[Mount], root: Path) -> list[Mount]:
     return [mount for mount in mounts if mount.target == root or is_relative_to(mount.target, root)]
 
 
-def busy_findings(state: EnvironmentState, env_dir: Path) -> list[str]:
-    """Why the env cannot be unmounted now; empty when nothing holds it."""
+def busy_findings(state: EnvironmentState, env_dir: Path, *, unmounting: bool = True) -> list[str]:
+    """Why the env cannot be unmounted now; empty when nothing holds it.
+
+    ``unmounting=False`` asks only whether something is using the env: a
+    mount the dev-env did not make is in the way of an unmount, not of a
+    change to the env's trees (update moving freebsd-ports).
+    """
     findings: list[str] = []
     root = state.root_dir.resolve(strict=False)
 
@@ -293,7 +298,7 @@ def busy_findings(state: EnvironmentState, env_dir: Path) -> list[str]:
     for mount in mounts_at_or_below(list_mounts(), env_dir):
         if is_relative_to(mount.target, build) and mount.target != build:
             workers += 1
-        elif mount.target not in own:
+        elif unmounting and mount.target not in own:
             findings.append(
                 f"{mount.target} (from {mount.source}) is not a dev-env mount: rebase would "
                 "unmount it and not restore it. Unmount it, rebase, and mount it again."

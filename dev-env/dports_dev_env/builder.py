@@ -51,6 +51,8 @@ class CreateOptions:
     allow_dirty: bool
     no_initial_compose: bool
     oracle_profile: str
+    #: A commit of the freebsd-ports branch to start on; None is the tip.
+    freebsd_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,10 +73,17 @@ class EnvironmentBuilder:
         self.exit_code = 0
         # Filled by validate(), which runs before anything is created.
         self.tool_branch = ""
+        # Filled by resolve_freebsd_ref(), likewise; empty is the branch tip.
+        self.freebsd_commit = ""
+
+    @property
+    def freebsd_branch(self) -> str:
+        return self.options.freebsd_branch or target_to_branch(self.options.target)
 
     def create(self) -> CreateResult:
         self.validate()
         ensure_cache_dirs(self.config)
+        self.resolve_freebsd_ref()
         with CacheLock(self.config.locks_dir, f"env-{self.env_name}"):
             if self.env_dir.exists():
                 raise UsageError(f"environment already exists: {self.env_name}")
@@ -133,7 +142,7 @@ class EnvironmentBuilder:
             generator_venv = self.root_dir / TOOL_VENV_RELATIVE
             if generator_venv.exists():
                 shutil.rmtree(generator_venv)
-            repos.clone_branch("freebsd-ports", mirrors.freebsd_ports, state.repos.freebsd_branch, self.root_dir / FREEBSD_RELATIVE)
+            self.clone_freebsd(repos, mirrors.freebsd_ports, state.repos.freebsd_branch)
             repos.export_branch("DPorts", mirrors.dports, state.repos.dports_branch, self.root_dir / LOCK_RELATIVE)
             (self.root_dir / "work/artifacts/compose").mkdir(parents=True, exist_ok=True)
             write_dsynth_config(self.config, state)
@@ -249,9 +258,35 @@ class EnvironmentBuilder:
                     f"(pass --allow-dirty to proceed)"
                 )
 
+    def resolve_freebsd_ref(self) -> None:
+        """Resolve --freebsd-ref to a commit of the branch, before anything is created.
+
+        Found wrong after the world download, a typo would leave a failed env
+        behind. The mirror is fetched first: the commit may be newer than
+        what the cache holds.
+        """
+        if self.options.freebsd_ref is None:
+            return
+        repos = RepoCache(self.config)
+        mirror = repos.refresh_remote_mirror("freebsd-ports", self.config.freebsd_ports_url)
+        self.freebsd_commit = repos.resolve_on_branch(
+            "freebsd-ports", mirror, self.freebsd_branch, self.options.freebsd_ref)
+
+    def clone_freebsd(self, repos: RepoCache, mirror: Path, branch: str) -> None:
+        """Clone the branch, then move it to --freebsd-ref's commit if one was given.
+
+        Moved with the branch checked out, not detached: compose wants the
+        target's branch name on HEAD (poly-xsab).
+        """
+        checkout = self.root_dir / FREEBSD_RELATIVE
+        repos.clone_branch("freebsd-ports", mirror, branch, checkout)
+        if self.freebsd_commit:
+            repos.run(["git", "-C", str(checkout), "reset", "--keep", self.freebsd_commit])
+            info(f"freebsd-ports at {self.freebsd_commit[:12]} (branch {branch}), as --freebsd-ref asked")
+
     def initial_state(self, provisioned_base_id: str) -> EnvironmentState:
         created_at = now_utc()
-        freebsd_branch = self.options.freebsd_branch or target_to_branch(self.options.target)
+        freebsd_branch = self.freebsd_branch
         return EnvironmentState(
             schema=STATE_SCHEMA,
             name=self.env_name,

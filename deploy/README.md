@@ -205,8 +205,11 @@ dports-dev-env update --only polytropos --only DeltaPorts <env> # both checkouts
 ```
 
 `update` fast-forwards from the host checkouts the env was created from,
-so pull those first. Without `--only` it also fetches freebsd-ports and
-moves the env's upstream tree, which an upgrade should not do on the side.
+so pull those first. Without `--only` it would do the same, and also fetch
+freebsd-ports from the network to report how far behind the env is;
+`--only` keeps the upgrade off the network. Neither moves the env's FreeBSD
+tree: that is `update --freebsd-ref`, a decision of its own (see
+`docs/dev-chroot-environment.md`).
 
 The venv is built with `--system-site-packages` so the pkg-installed
 `py312-fastapi`, `py312-pydantic2` and friends are visible. Without that
