@@ -269,10 +269,16 @@ pkg_options = ["IGNORE_OSVERSION=yes"]
 ```
 
 Each entry becomes `-o KEY=VALUE` in front of the subcommand of every pkg call
-that builds a base, and the run log names them when provisioning starts. An
-entry that is not `KEY=VALUE` stops the command before anything runs. A failing
-`pkg update` is a warning that names the options; the required package installs
-that follow still stop provisioning when pkg cannot work.
+that builds a base, and the run log names them when provisioning starts. A
+world comes without pkg, so the first step is `make pkg-bootstrap` in `/usr`,
+which runs the world's own `pkg-static` from `/usr/Makefile`, where no `-o` can
+be added. It gets the options as environment variables instead, which pkg reads
+the same way but only under the name in capitals. So write `KEY` in capitals,
+as `pkg.conf` spells it; an entry that is not `KEY=VALUE` that way stops the
+command before anything runs.
+
+A failing `pkg update` is a warning that names the options; the required
+package installs that follow still stop provisioning when pkg cannot work.
 
 The options are a base input: setting or changing them provisions a new base
 on the next `create` or `rebase`, while bases built with none keep their ids.

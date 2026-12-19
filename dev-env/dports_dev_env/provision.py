@@ -128,17 +128,24 @@ class BaseProvisioner:
 
     def bootstrap_pkg(self, root: Path) -> None:
         runner = ChrootRunner(root)
-        if not command_exists(root, "pkg"):
-            subphase("bootstrapping pkg from /usr")
-            info("pkg is not present; bootstrapping it from /usr")
-            result = runner.run_shell("cd /usr && make pkg-bootstrap >/dev/null")
-            if result.returncode != 0:
-                raise ProvisionError("failed to bootstrap pkg inside the chroot")
-        subphase("refreshing pkg repository")
         options = self.config.pkg_options
+        in_use = f"; dev_env.pkg_options in use: {' '.join(options)}" if options else ""
         if options:
             info("every pkg call gets dev_env.pkg_options: "
                  + " ".join(f"-o {option}" for option in options))
+        if not command_exists(root, "pkg"):
+            subphase("bootstrapping pkg from /usr")
+            info("pkg is not present; bootstrapping it from /usr"
+                 + (", with dev_env.pkg_options in its environment" if options else ""))
+            # A world has no pkg, so this runs on every new base. It runs
+            # the world's pkg-static from /usr/Makefile, where -o cannot be
+            # added; pkg reads its options from the environment too, as
+            # that Makefile's own ABIVERS does (poly-d7ca).
+            environment = {key: value for key, _, value in (o.partition("=") for o in options)}
+            result = runner.run_shell("cd /usr && make pkg-bootstrap >/dev/null", env=environment)
+            if result.returncode != 0:
+                raise ProvisionError("failed to bootstrap pkg inside the chroot" + in_use)
+        subphase("refreshing pkg repository")
         # Fails on DragonFly, which has no pkg(7) for pkg to hand -f to:
         # "pkg(7) bootstrapper not found at /usr/sbin/pkg" in every recent
         # provisioning log on a builder. Its status has never been checked,
@@ -148,8 +155,7 @@ class BaseProvisioner:
         if result.returncode != 0:
             # Not fatal, as before: the required installs that follow stop
             # provisioning when pkg cannot work. This says where it broke.
-            warn(f"pkg update -f failed (exit {result.returncode})"
-                 + (f"; dev_env.pkg_options in use: {' '.join(options)}" if options else ""))
+            warn(f"pkg update -f failed (exit {result.returncode}){in_use}")
 
     def install_bootstrap_packages(self, root: Path) -> None:
         if not self.config.bootstrap_pkgs:

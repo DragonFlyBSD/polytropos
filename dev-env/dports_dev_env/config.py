@@ -103,10 +103,11 @@ SETTINGS: list[Setting] = [
             "pkg configuration options for provisioning, as KEY=VALUE.\n"
             "\n"
             "Each becomes -o KEY=VALUE on every pkg call that builds a base\n"
-            "(bootstrap, update, install, clean), for when the world archive\n"
-            "and the package repository disagree, e.g.\n"
-            "[\"IGNORE_OSVERSION=yes\"]. A change provisions a new base. pkg run\n"
-            "later inside an env does not get them (poly-d7ca)."),
+            "(bootstrap, update, install, clean), and an environment variable\n"
+            "for the make pkg-bootstrap a new world needs first. For when the\n"
+            "world archive and the package repository disagree, e.g.\n"
+            "[\"ABI=dragonfly:6.6:x86:64\"]. A change provisions a new base. pkg\n"
+            "run later inside an env does not get them (poly-d7ca)."),
     Setting("dev_env.dsynth_builders", "int", 2,
             "Parallel dsynth builders. Must be positive."),
     Setting("dev_env.dsynth_jobs", "int", 2,
@@ -227,17 +228,23 @@ def _positive(path: str, value: int) -> int:
     return int(value)
 
 
-_PKG_OPTION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_PKG_OPTION = re.compile(r"[A-Z_][A-Z0-9_]*=")
 
 
 def _pkg_options(entries: list[str]) -> list[str]:
-    """``entries`` if each is NAME=VALUE, else raise naming the first
-    that is not. The value is one argv word, so anything goes there."""
+    """``entries`` if each is KEY=VALUE, else raise naming the first
+    that is not. The value is one argv word, so anything goes there.
+
+    KEY in capitals, as pkg.conf spells it: make pkg-bootstrap gets the
+    options as environment variables, and pkg looks those up by the
+    capitalised name only, so a lowercase key would reach every pkg call
+    but that one."""
     for entry in entries:
         if not _PKG_OPTION.match(entry):
             raise ConfigError(
-                f"dev_env.pkg_options: {entry!r} is not KEY=VALUE "
-                "(write the option, e.g. \"IGNORE_OSVERSION=yes\", without -o)"
+                f"dev_env.pkg_options: {entry!r} is not KEY=VALUE with KEY in "
+                "capitals (write the option, e.g. \"IGNORE_OSVERSION=yes\", "
+                "without -o)"
             )
     return entries
 

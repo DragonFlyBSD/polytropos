@@ -52,6 +52,7 @@ def test_an_empty_value_is_an_option(config_with):
     "-o IGNORE_OSVERSION=yes",
     "-oIGNORE_OSVERSION=yes",
     "IGNORE OSVERSION=yes",
+    "ignore_osversion=yes",
     "",
 ])
 def test_an_entry_that_is_not_key_value_is_refused_by_name(config_with, entry):
@@ -110,32 +111,48 @@ def test_metadata_records_the_options(config_with, tmp_path):
 def recorded(monkeypatch):
     """Run provisioning with every chroot command recorded instead of run.
 
-    Python is absent until a pkg install of a python candidate, so the
-    candidate loop runs too.
+    Recorded where ChrootRunner hands the command to subprocess, so what
+    is checked is the real ``chroot ROOT /usr/bin/env -i K=V ... argv``.
+    pkg is present unless a test says otherwise, and appears once make
+    pkg-bootstrap ran; Python is absent until a pkg install of a python
+    candidate, so the candidate loop runs too.
     """
     from dports_dev_env import chroot, provision
 
-    calls: list[list[str]] = []
+    calls: list[tuple[dict[str, str], list[str]]] = []
     failing: set[str] = set()
-    state = {"python": False, "profile_python": ""}
+    state = {"pkg": True, "python": False, "profile_python": ""}
 
-    def run(self, argv, *, env=None, check=False, capture_output=False):
-        calls.append(list(argv))
+    def run(command, *, text=True, check=False, capture_output=False):
+        assert command[0] == "chroot" and command[2:4] == ["/usr/bin/env", "-i"], command
+        rest = command[4:]
+        split = next(i for i, word in enumerate(rest) if "=" not in word)
+        env = dict(word.split("=", 1) for word in rest[:split])
+        argv = rest[split:]
+        calls.append((env, argv))
         if argv[0] == "pkg":
-            assert env == {"ASSUME_ALWAYS_YES": "yes"}
-            subcommand = next(word for word in argv[1:] if word not in ("-o", *OPTIONS))
+            words = argv[1:]
+            while words[0] == "-o":
+                words = words[2:]
+            subcommand = words[0]
             if subcommand == "install" and any(w.startswith("python") for w in argv):
                 state["python"] = True
             if subcommand in failing:
-                return subprocess.CompletedProcess(argv, 1, "", "")
-        return subprocess.CompletedProcess(argv, 0, state["profile_python"], "")
+                return subprocess.CompletedProcess(command, 1, "", "")
+        if argv[:2] == ["/bin/sh", "-c"] and "make pkg-bootstrap" in argv[2]:
+            if "make pkg-bootstrap" in failing:
+                return subprocess.CompletedProcess(command, 1, "", "")
+            state["pkg"] = True
+        return subprocess.CompletedProcess(command, 0, state["profile_python"], "")
 
     def command_exists(_root, command):
+        if command == "pkg":
+            return state["pkg"]
         if command.startswith("python"):
             return state["python"]
         return True
 
-    monkeypatch.setattr(chroot.ChrootRunner, "run", run)
+    monkeypatch.setattr(chroot.subprocess, "run", run)
     monkeypatch.setattr(provision, "command_exists", command_exists)
     monkeypatch.setattr(provision, "prepare_root_runtime", lambda _config, _root: [])
     monkeypatch.setattr(provision, "unmount_targets", lambda _targets: None)
@@ -150,16 +167,27 @@ def recorded(monkeypatch):
             self.state = state
 
         def pkg(self):
-            return [argv for argv in calls if argv[0] == "pkg"]
+            return [argv for _env, argv in calls if argv[0] == "pkg"]
+
+        def pkg_environments(self):
+            return [env for env, argv in calls if argv[0] == "pkg"]
+
+        def pkg_bootstrap(self):
+            """The environment of each make pkg-bootstrap run."""
+            return [env for env, argv in calls
+                    if argv[:2] == ["/bin/sh", "-c"] and "make pkg-bootstrap" in argv[2]]
 
     return Recorded()
 
 
+@pytest.mark.parametrize("pkg_present", [False, True], ids=["new-world", "pkg-present"])
 @pytest.mark.parametrize("options", [OPTIONS, []], ids=["options", "none"])
-def test_every_pkg_call_of_a_provisioning_carries_the_options(config_with, recorded, tmp_path, options):
+def test_every_pkg_call_of_a_provisioning_carries_the_options(
+        config_with, recorded, tmp_path, options, pkg_present):
     from dports_dev_env.provision import BaseProvisioner
 
     config = config_with(options)
+    recorded.state["pkg"] = pkg_present
     recorded.state["profile_python"] = config.runtime_profile.python
     BaseProvisioner(config).bootstrap(tmp_path / "root")
 
@@ -171,6 +199,56 @@ def test_every_pkg_call_of_a_provisioning_carries_the_options(config_with, recor
     # profile, then one install per optional package.
     installs = 4 + len(config.tool_pkgs_optional)
     assert subcommands == ["bootstrap", "update", *["install"] * installs, "clean"]
+    # -o only: none of the options rides in a pkg call's environment.
+    assert all(env["ASSUME_ALWAYS_YES"] == "yes" and not env.keys() & {"IGNORE_OSVERSION", "ABI"}
+               for env in recorded.pkg_environments())
+
+
+def test_a_new_world_bootstraps_pkg_with_the_options_in_its_environment(config_with, recorded, tmp_path):
+    """A world has no pkg: make pkg-bootstrap runs the world's pkg-static
+    from /usr/Makefile, where no -o can be added. Without the options it
+    took the world's own ABI, for which the mirror had no packages."""
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    BaseProvisioner(config_with(OPTIONS)).bootstrap_pkg(tmp_path / "root")
+
+    [env] = recorded.pkg_bootstrap()
+    assert env["IGNORE_OSVERSION"] == "yes"
+    assert env["ABI"] == "dragonfly:6.4:x86:64"
+    assert env["PATH"] and env["HOME"] == "/root"
+
+
+def test_a_new_world_without_options_bootstraps_pkg_as_before(config_with, recorded, tmp_path):
+    from dports_dev_env.chroot import chroot_env
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    BaseProvisioner(config_with(None)).bootstrap_pkg(tmp_path / "root")
+
+    assert recorded.pkg_bootstrap() == [chroot_env()]
+
+
+def test_a_value_with_an_equals_sign_reaches_the_environment_whole(config_with, recorded, tmp_path):
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    BaseProvisioner(config_with(["PKG_ENV_HINT=a=b"])).bootstrap_pkg(tmp_path / "root")
+
+    [env] = recorded.pkg_bootstrap()
+    assert env["PKG_ENV_HINT"] == "a=b"
+
+
+def test_a_failing_pkg_bootstrap_names_the_options(config_with, recorded, tmp_path):
+    from dports_dev_env.errors import ProvisionError
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    recorded.failing.add("make pkg-bootstrap")
+    with pytest.raises(ProvisionError, match=re.escape(
+            "failed to bootstrap pkg inside the chroot; "
+            "dev_env.pkg_options in use: IGNORE_OSVERSION=yes")):
+        BaseProvisioner(config_with(OPTIONS[:1])).bootstrap_pkg(tmp_path / "root")
 
 
 def test_provision_spells_a_pkg_command_in_one_place():
