@@ -25,13 +25,15 @@ from pathlib import Path
 
 from .base import (
     BaseArchive,
+    WorldChoice,
     ensure_base_archive,
-    fetch_latest_world_asset,
     file_sha256,
     provisioned_base_id,
     provisioned_runtime_profile,
     published_world_sha256,
+    select_world,
     validate_world_asset,
+    world_is_older,
 )
 from .builder import now_utc
 from .config import DevEnvConfig
@@ -105,8 +107,14 @@ def _rebase(
     old_id = entry.provisioned_base_id
     current_asset = current_world(config, old_id)
 
-    target_asset = validate_world_asset(asset) if asset else latest_world(config)
-    if current_asset != "unknown" and target_asset < current_asset:
+    if asset:
+        choice = WorldChoice(validate_world_asset(asset), "as --asset asked")
+    else:
+        choice = select_world(config)
+    target_asset = choice.asset
+    if not dry_run:
+        to_user(f"{name}: world {target_asset}: {choice.reason}")
+    if world_is_older(target_asset, current_asset):
         warn(f"{target_asset} is older than the env's current world {current_asset}")
     target = resolve_target(config, target_asset)
 
@@ -124,7 +132,7 @@ def _rebase(
 
     findings = busy_findings(entry, env_dir)
     if dry_run:
-        report_dry_run(config, entry, current_asset, target, findings)
+        report_dry_run(config, entry, current_asset, target, findings, why=choice.reason)
         return 1 if findings else 0
     refuse_if_busy(name, findings)
 
@@ -234,13 +242,6 @@ def current_world(config: DevEnvConfig, base_id: str) -> str:
     except (OSError, ValueError, KeyError, TypeError):
         return "unknown"
     return asset if isinstance(asset, str) and asset else "unknown"
-
-
-def latest_world(config: DevEnvConfig) -> str:
-    try:
-        return fetch_latest_world_asset(config)
-    except OSError as exc:
-        raise ProvisionError(f"cannot list {config.avalon_releases_url}: {exc}") from exc
 
 
 def resolve_target(config: DevEnvConfig, asset: str) -> Target:
@@ -365,11 +366,14 @@ def report_dry_run(
     current_asset: str,
     target: Target,
     findings: list[str],
+    *,
+    why: str,
 ) -> None:
     base_ready = (config.provisioned_bases_dir / target.base_id / "ready").exists()
     to_user(f"{entry.name} ({entry.status}), dry run: nothing is changed")
     to_user(f"  current  {current_asset} (base {entry.provisioned_base_id or 'none'})")
     to_user(f"  target   {target.asset} (base {target.base_id})")
+    to_user(f"  why      {why}")
     to_user(f"  archive  {'cached' if target.archive_cached else 'to download'}")
     to_user(f"  base     {'ready' if base_ready else 'to provision'}")
     if not findings:

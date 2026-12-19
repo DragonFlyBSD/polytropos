@@ -23,6 +23,7 @@ class DevEnvConfig:
     generator_venvs_dir: Path
     locks_dir: Path
     avalon_releases_url: str
+    world: str
     freebsd_ports_url: str
     dports_url: str
     deltaports_branch: str
@@ -69,6 +70,18 @@ SETTINGS: list[Setting] = [
     Setting("dev_env.avalon_releases_url", "str",
             "https://avalon.dragonflybsd.org/snapshots/x86_64/assets/releases/",
             "Where base archives are fetched from."),
+    Setting("dev_env.world", "str", "host",
+            "Which DragonFly world create and rebase build on, from\n"
+            "dev_env.avalon_releases_url's listing:\n"
+            "\n"
+            "\"host\": the newest world of the host's version, as uname -r\n"
+            "gives it (6.6 on 6.6-RELEASE, 6.7 on 6.7-DEVELOPMENT). With none,\n"
+            "the newest of an older version: a chroot runs on the host's\n"
+            "kernel, which runs an older world but not a newer one.\n"
+            "\"latest\": the newest world listed, whatever the host runs.\n"
+            "\"X.Y\", e.g. \"6.7\": the newest world of that version.\n"
+            "\n"
+            "--asset NAME overrides it for one create or rebase (poly-vc4s)."),
     Setting("dev_env.freebsd_ports_url", "str",
             "https://git.FreeBSD.org/ports.git", "Upstream ports tree."),
     Setting("dev_env.dports_url", "str",
@@ -200,6 +213,7 @@ def load_config() -> DevEnvConfig:
                                       venvs_dir / "generator"),
         locks_dir=directory("locks_dir", cache_root / "locks"),
         avalon_releases_url=value("avalon_releases_url"),
+        world=_world(value("world")),
         freebsd_ports_url=value("freebsd_ports_url"),
         dports_url=value("dports_url"),
         deltaports_branch=value("deltaports_branch"),
@@ -226,6 +240,19 @@ def _positive(path: str, value: int) -> int:
     if int(value) <= 0:
         raise ConfigError(f"{path} must be a positive integer, got {value!r}")
     return int(value)
+
+
+_WORLD = re.compile(r"host|latest|\d+\.\d+")
+
+
+def _world(value: str) -> str:
+    """``value`` if dev_env.world can mean it, else raise."""
+    if not _WORLD.fullmatch(str(value)):
+        raise ConfigError(
+            f'dev_env.world: {value!r} is not "host", "latest" or a version X.Y '
+            '(e.g. "6.6")'
+        )
+    return str(value)
 
 
 _PKG_OPTION = re.compile(r"[A-Z_][A-Z0-9_]*=")

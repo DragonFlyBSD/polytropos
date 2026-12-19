@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from dports_dev_env import base, cli, mounts, rebase, runtime
-from dports_dev_env.base import BaseArchive, ProvisionedBase
+from dports_dev_env.base import BaseArchive, ProvisionedBase, WorldChoice
 from dports_dev_env.errors import DevEnvError, MountError, StateError, UsageError
 from dports_dev_env.mounts import Holder, Mount
 from dports_dev_env.session import EnvironmentSession
@@ -90,7 +90,8 @@ class World:
         self.mount_env(self.old_id)
 
         monkeypatch.setattr(rebase, "provisioned_base_id", fake_base_id)
-        monkeypatch.setattr(rebase, "fetch_latest_world_asset", lambda config: self.latest)
+        monkeypatch.setattr(rebase, "select_world",
+                            lambda config: WorldChoice(self.latest, "the test's choice"))
         monkeypatch.setattr(rebase, "published_world_sha256", self.published_sha256)
         monkeypatch.setattr(rebase, "ensure_base_archive", self.ensure_base_archive)
         monkeypatch.setattr(rebase, "BaseProvisioner", self.provisioner())
@@ -310,6 +311,34 @@ def test_an_older_target_warns(world, capsys):
     assert f"{older} is older than the env's current world {OLD}" in capsys.readouterr().err
 
 
+SAME_DAY = "DragonFly-x86_64-20261218-DEV-v6.7.0-{}-g0123456789.world.tar.gz"
+
+
+@pytest.mark.parametrize("current, target, warns", [
+    (SAME_DAY.format(7), SAME_DAY.format(15), False),
+    (SAME_DAY.format(15), SAME_DAY.format(7), True),
+])
+def test_older_compares_commit_counts_as_numbers(world, capsys, current, target, warns):
+    # As strings, -15 sorted before -7 and the warning came out reversed
+    # (poly-lab1).
+    base_id = fake_base_id(world.config, BaseArchive(current, Path(), "e" * 64))
+    world.make_base(base_id, current)
+    world.set_state(provisioned_base_id=base_id)
+    world.published[target] = "f" * 64
+    world.rebase(asset=target, dry_run=True)
+    assert ("is older than the env's current world" in capsys.readouterr().err) is warns
+
+
+def test_the_reason_for_the_world_is_printed(world, capsys):
+    assert world.rebase() == 0
+    assert f"e: world {NEW}: the test's choice" in capsys.readouterr().err
+
+
+def test_asset_is_the_reason_when_given(world, capsys):
+    world.rebase(asset=OLD)
+    assert f"e: world {OLD}: as --asset asked" in capsys.readouterr().err
+
+
 def test_already_on_target_touches_nothing(world, capsys):
     before = world.env_json()
     assert world.rebase(asset=OLD) == 0
@@ -374,7 +403,8 @@ def test_avalon_unreachable_is_an_error_not_a_traceback(world, monkeypatch):
     def unreachable(config):
         raise urllib.error.URLError("no route to host")
 
-    monkeypatch.setattr(rebase, "fetch_latest_world_asset", unreachable)
+    monkeypatch.setattr(rebase, "select_world", base.select_world)
+    monkeypatch.setattr(base, "list_world_assets", unreachable)
     with pytest.raises(DevEnvError, match="cannot list https://avalon.example/releases/"):
         world.rebase(dry_run=True)
 
@@ -647,6 +677,8 @@ def test_dry_run_changes_nothing(world, capsys):
     assert f"target   {NEW} (base {world.new_id()})" in err
     assert "archive  to download" in err and "base     to provision" in err
     assert "busy     no" in err
+    assert "why      the test's choice" in err
+    assert "e: world " not in err  # the dry run prints the reason once, as "why"
     assert world.calls["download"] == [] and world.calls["provision"] == []
     world.assert_untouched(before)
 

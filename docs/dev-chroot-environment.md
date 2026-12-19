@@ -6,7 +6,8 @@ development while reusing cached inputs.
 Current scope:
 
 - backend: `chroot` only
-- rootfs source: latest `DragonFly-x86_64-*.world.tar.gz` from Avalon releases
+- rootfs source: a `DragonFly-x86_64-*.world.tar.gz` from Avalon's releases,
+  by default the newest of the host's version (see [Which world](#which-world))
 - DeltaPorts source: cached mirror plus env-local writable `master` checkout,
   landing at `/work/DeltaPorts`
 - polytropos source: cached mirror of your own tool checkout plus an env-local
@@ -43,7 +44,8 @@ sudo bin/dportsv3 dev-env create --target @2026Q2 --origin editors/vim --shell
 
 This will:
 
-1. discover the latest DragonFly `*world*` asset on Avalon,
+1. choose a DragonFly world archive on Avalon, before anything is created
+   (see [Which world](#which-world)),
 2. cache the downloaded archive,
 3. build or reuse a provisioned base directly from the cached archive,
 4. refresh cached mirrors for DeltaPorts, polytropos, FreeBSD ports, and
@@ -68,6 +70,35 @@ FreeBSD ports starts at the tip of the target's branch. `--freebsd-ref COMMIT`
 starts it at that commit of the branch instead, for instance the one another
 builder's env is on (`dev-env list` shows each env's). A commit that is not on
 the branch is refused before anything is created.
+
+### Which world
+
+A chroot runs on the host's kernel, and a kernel runs an older world but not a
+newer one. So by default an env gets the newest world of the host's own
+version, as `uname -r` gives it: 6.6 on `6.6-RELEASE`, 6.7 on
+`6.7-DEVELOPMENT`. When Avalon lists no world of that version, the newest of
+an older version is used, and the create or rebase says so. Today that is the
+case on a release: Avalon publishes dev worlds (`DEV`) only, so a 6.6 host
+gets the last 6.5-DEV world. Release worlds (`REL`) are picked up the same way
+once Avalon publishes them.
+
+`dev_env.world` in `polytropos.toml` changes the rule:
+
+```toml
+[dev_env]
+world = "host"      # the default
+# world = "latest"  # the newest world listed, whatever the host runs
+# world = "6.7"     # the newest world of that version
+```
+
+`--asset NAME`, on `create` and on `rebase`, takes one named world for that
+command instead. Worlds are ordered by version, then build date, then the
+number of commits in the name, so a point release of an old version built
+today does not count as newer than the dev branch. A name not in the usual
+form is never chosen this way, but `--asset` still takes it. `create` prints
+the world and why under step 1, `rebase` before it starts (and under `why` in
+a dry run). A world that cannot be chosen, or an `--asset` neither cached nor
+on Avalon, is refused before anything is created.
 
 ## Enter Later
 
@@ -159,7 +190,7 @@ another one without a destroy:
 
 ```bash
 sudo bin/dportsv3 dev-env rebase --dry-run 2026Q4   # what would happen, changes nothing
-sudo bin/dportsv3 dev-env rebase 2026Q4             # Avalon's latest world
+sudo bin/dportsv3 dev-env rebase 2026Q4             # the world dev_env.world chooses
 sudo bin/dportsv3 dev-env rebase --asset DragonFly-x86_64-20261023-DEV-v6.5.0-2121-gf25f77d1f4.world.tar.gz 2026Q4
 ```
 
@@ -188,6 +219,11 @@ stops. During the swap the env's status is `rebasing`, and `shell`,
 `exec`, `sync-dirty` and `cleanup-mounts` refuse it. If a rebase is
 interrupted, the env stays `rebasing`: run the same `rebase` again to resume,
 or `destroy` it.
+
+A plain `rebase` follows `dev_env.world` like `create` does, so an env on a
+world newer than its host's version, put there with `--asset` or another
+setting, moves back to the host's version on the next plain `rebase`, with a
+warning that the target is older. Set `dev_env.world` to keep it where it is.
 
 To go back, rebase with `--asset` and the old world's name (printed at the
 end of a rebase). That reuses the old base only while the base inputs
@@ -290,7 +326,10 @@ install hint, does not get them; pass `-o` yourself there.
 To build the packages for a new ABI from a dev-env, the env runs on a world of
 that ABI before any packages exist for it, and takes its tools from the
 previous ABI. A 6.7-DEV world asks for `dragonfly:6.8`, which the mirror has no
-packages for until they are built, so:
+packages for until they are built. Without help, provisioning such a world
+stops at `make pkg-bootstrap`, and the error points here. On a host older
+than 6.7, also set `dev_env.world = "6.7"` (or `"latest"`), since by default
+the host's own version is chosen. Then:
 
 ```toml
 [dev_env]

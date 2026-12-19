@@ -310,3 +310,34 @@ def test_without_options_the_log_does_not_mention_them(config_with, recorded, tm
     BaseProvisioner(config_with(None)).bootstrap_pkg(tmp_path / "root")
 
     assert "pkg_options" not in capsys.readouterr().err
+
+
+# -- a world of a new ABI (poly-vc4s) ----------------------------------------------
+
+
+def test_a_failing_pkg_bootstrap_without_abi_points_past_a_new_abi(config_with, recorded, tmp_path):
+    """A world of a new dev version asks for an ABI with no packages yet,
+    and fails here; the error says how through."""
+    from dports_dev_env.errors import ProvisionError
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    recorded.failing.add("make pkg-bootstrap")
+    with pytest.raises(ProvisionError) as raised:
+        BaseProvisioner(config_with(None)).bootstrap_pkg(tmp_path / "root")
+    message = str(raised.value)
+    assert message.startswith("failed to bootstrap pkg inside the chroot; if the repository")
+    assert "set ABI in dev_env.pkg_options" in message
+    assert "dev_env.world or --asset" in message
+
+
+def test_a_failing_pkg_bootstrap_with_abi_set_says_nothing_of_it(config_with, recorded, tmp_path):
+    from dports_dev_env.errors import ProvisionError
+    from dports_dev_env.provision import BaseProvisioner
+
+    recorded.state["pkg"] = False
+    recorded.failing.add("make pkg-bootstrap")
+    with pytest.raises(ProvisionError) as raised:
+        BaseProvisioner(config_with(OPTIONS)).bootstrap_pkg(tmp_path / "root")
+    assert str(raised.value) == ("failed to bootstrap pkg inside the chroot; "
+                                 "dev_env.pkg_options in use: " + " ".join(OPTIONS))

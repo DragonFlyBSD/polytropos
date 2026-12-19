@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Start freebsd-ports at this commit of its branch "
                              "(default: the branch tip)")
     create.add_argument("--dports-branch", help="Override DPorts branch (default: from config)")
+    create.add_argument("--asset", help="World archive name, e.g. "
+                        "DragonFly-x86_64-20261023-DEV-v6.5.0-2121-gf25f77d1f4.world.tar.gz "
+                        "(default: the one dev_env.world chooses: the newest for the "
+                        "host's version)")
     create.add_argument("--shell", action="store_true", help="Enter the shell after creation succeeds")
     create.add_argument(
         "--allow-dirty",
@@ -143,7 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rebase_.add_argument("--asset", help="World archive name, e.g. "
                          "DragonFly-x86_64-20261023-DEV-v6.5.0-2121-gf25f77d1f4.world.tar.gz "
-                         "(default: Avalon's latest)")
+                         "(default: the one dev_env.world chooses: the newest for the "
+                         "host's version)")
     rebase_.add_argument("--dry-run", action="store_true",
                          help="Print the current and target worlds and what holds the env; "
                               "download, provision and unmount nothing. Exits 1 when the "
@@ -925,6 +930,7 @@ def cmd_create(args: argparse.Namespace) -> int:
         backend=args.backend,
         freebsd_branch=args.freebsd_branch,
         freebsd_ref=args.freebsd_ref,
+        asset=args.asset,
         dports_branch=args.dports_branch or config.dports_branch,
         allow_dirty=args.allow_dirty,
         no_initial_compose=args.no_initial_compose,

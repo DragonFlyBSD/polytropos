@@ -153,7 +153,8 @@ class BaseProvisioner:
             environment = {key: value for key, _, value in (o.partition("=") for o in options)}
             result = runner.run_shell("cd /usr && make pkg-bootstrap >/dev/null", env=environment)
             if result.returncode != 0:
-                raise ProvisionError("failed to bootstrap pkg inside the chroot" + in_use)
+                raise ProvisionError("failed to bootstrap pkg inside the chroot" + in_use
+                                     + self.new_abi_hint())
         subphase("refreshing pkg repository")
         # Fails on DragonFly, which has no pkg(7) for pkg to hand -f to:
         # "pkg(7) bootstrapper not found at /usr/sbin/pkg" in every recent
@@ -165,6 +166,21 @@ class BaseProvisioner:
             # Not fatal, as before: the required installs that follow stop
             # provisioning when pkg cannot work. This says where it broke.
             warn(f"pkg update -f failed (exit {result.returncode}){in_use}")
+
+    def new_abi_hint(self) -> str:
+        """Where to go when make pkg-bootstrap fails, unless ABI is set.
+
+        A world of a new dev version asks pkg for an ABI the repository has
+        no packages for yet (6.7-DEV asks for dragonfly:6.8), and fails
+        here. Checking before the download would need the repository's URL,
+        which the world's own pkg configuration holds (poly-vc4s).
+        """
+        if any(option.startswith("ABI=") for option in self.config.pkg_options):
+            return ""
+        return ("; if the repository has no packages for this world's ABI yet "
+                "(a new dev version), set ABI in dev_env.pkg_options to one it has, "
+                "or choose another world with dev_env.world or --asset (see "
+                "\"Building for a new ABI\" in docs/dev-chroot-environment.md)")
 
     def install_bootstrap_packages(self, root: Path) -> None:
         if not self.config.bootstrap_pkgs:

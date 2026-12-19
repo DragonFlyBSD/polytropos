@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import urllib.error
 import urllib.request
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import DevEnvConfig
-from .errors import ProvisionError, StateError, UsageError
+from .errors import ConfigError, ProvisionError, StateError, UsageError
 from .helpers import helper_signature
 from .locks import CacheLock
 from .log import info, subphase
@@ -43,13 +44,166 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def fetch_latest_world_asset(config: DevEnvConfig) -> str:
+#: What a world archive's name says. Avalon names them as newvers.sh
+#: names a build, DragonFly-<machine>-<date>-<SBRANCH>-<git describe>, with
+#: dashes: DragonFly-x86_64-20261219-DEV-v6.7.0-24-g8b3aa887cd.world.tar.gz.
+#: SBRANCH is DEV on master and REL on a release branch; the describe may
+#: carry a tag suffix (v6.6.0rc1), and on the tag itself has no
+#: -<commits>-g<hash>. newvers.sh's own form uses dots for those dashes.
+WORLD_NAME_RE = re.compile(
+    r"DragonFly-x86_64-(?P<date>\d{8})-(?P<branch>[A-Z]+)-"
+    r"v(?P<major>\d+)\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?"
+    r"(?P<rest>[\w.-]*)\.world\.tar\.gz"
+)
+_COMMITS_RE = re.compile(r"[-.](\d+)[-.]g[0-9a-f]+$")
+
+#: The value of dev_env.world that names a version: "6.6", "6.7".
+WORLD_VERSION_RE = re.compile(r"(\d+)\.(\d+)")
+
+#: uname -r on DragonFly: newvers.sh's "<X.Y>-<BRANCH>", e.g.
+#: 6.7-DEVELOPMENT on master, 6.6-RELEASE on a release branch.
+HOST_RELEASE_RE = re.compile(r"(\d+)\.(\d+)-[A-Z]+")
+
+
+@dataclass(frozen=True)
+class WorldName:
+    asset: str
+    branch: str
+    version: tuple[int, int, int]
+    date: str
+    commits: int
+
+    @property
+    def series(self) -> tuple[int, int]:
+        """X.Y, what uname -r says of a kernel built from the same source."""
+        return self.version[0], self.version[1]
+
+    @property
+    def key(self) -> tuple[tuple[int, int, int], str, int]:
+        """Newer sorts higher. The version comes first, so a point release
+        of an old version built today does not beat the dev branch; within
+        one version the build date, then the commit count as a number. The
+        names used to be sorted as strings, which put -7 after -15 when one
+        day had both (poly-lab1)."""
+        return self.version, self.date, self.commits
+
+
+def parse_world_asset(asset: str) -> WorldName | None:
+    """The parts of a world archive's name, or None when it is not in the
+    form WORLD_NAME_RE describes."""
+    match = WORLD_NAME_RE.fullmatch(asset)
+    if match is None:
+        return None
+    commits = _COMMITS_RE.search(match["rest"])
+    return WorldName(
+        asset=asset,
+        branch=match["branch"],
+        version=(int(match["major"]), int(match["minor"]), int(match["patch"] or 0)),
+        date=match["date"],
+        commits=int(commits[1]) if commits else 0,
+    )
+
+
+def world_is_older(asset: str, than: str) -> bool:
+    """Whether ``asset`` is an older world than ``than``. False when either
+    name does not parse: their order is then unknown."""
+    a, b = parse_world_asset(asset), parse_world_asset(than)
+    return a is not None and b is not None and a.key < b.key
+
+
+def list_world_assets(config: DevEnvConfig) -> list[str]:
+    """Every world archive named in Avalon's listing."""
     with urllib.request.urlopen(config.avalon_releases_url, timeout=120) as response:
         listing = response.read().decode("utf-8", errors="replace")
-    assets = sorted(set(WORLD_ASSET_RE.findall(listing)))
-    if not assets:
+    return sorted(set(WORLD_ASSET_RE.findall(listing)))
+
+
+@dataclass(frozen=True)
+class WorldChoice:
+    asset: str
+    #: Why this world, for the log: which rule chose it, and from what.
+    reason: str
+
+
+def _version(series: tuple[int, int]) -> str:
+    return f"{series[0]}.{series[1]}"
+
+
+def choose_world(
+    assets: list[str], rule: str, host_release: str, host_system: str = "DragonFly",
+) -> WorldChoice:
+    """The world dev_env.world = ``rule`` picks from ``assets`` (poly-vc4s).
+
+    "host": the newest world of the host's version, read from uname -r
+    (``host_release``; ``host_system`` is uname -s). A chroot runs on the host's kernel, which runs an
+    older world but not a newer one, so with no world of its version the
+    newest of an older version will do, and the reason says so.
+    "latest": the newest world, whatever the host runs.
+    "X.Y": the newest world of that version.
+
+    A listed name that does not parse is left out; --asset still takes it.
+    """
+    worlds = [world for world in map(parse_world_asset, assets) if world is not None]
+    if not worlds:
         raise ProvisionError("could not locate DragonFly x86_64 world asset in Avalon listing")
-    return assets[-1]
+    listed = ", ".join(sorted({_version(world.series) for world in worlds},
+                              key=lambda text: tuple(map(int, text.split(".")))))
+
+    def newest(candidates: list[WorldName]) -> WorldName:
+        return max(candidates, key=lambda world: world.key)
+
+    if rule == "latest":
+        return WorldChoice(newest(worlds).asset, 'the newest world listed (dev_env.world = "latest")')
+
+    if rule == "host":
+        match = HOST_RELEASE_RE.match(host_release)
+        if host_system != "DragonFly" or match is None:
+            raise ConfigError(
+                f'dev_env.world = "host" reads the DragonFly version from uname -r, '
+                f"and this host is {host_system} {host_release}: set dev_env.world to "
+                'a version such as "6.6", or to "latest"'
+            )
+        host = (int(match[1]), int(match[2]))
+        fitting = [world for world in worlds if world.series <= host]
+        if not fitting:
+            raise ProvisionError(
+                f"no world for this host's {_version(host)} or an older version "
+                f"(uname -r {host_release}); the listing has {listed}. A newer world "
+                "may not run on this kernel; to try one anyway, set dev_env.world "
+                "or pass --asset"
+            )
+        chosen = newest(fitting)
+        if chosen.series == host:
+            return WorldChoice(chosen.asset, f"the newest {_version(host)} world, the "
+                                             f"host's version (uname -r {host_release})")
+        return WorldChoice(
+            chosen.asset,
+            f"the newest {_version(chosen.series)} world: none is listed for the "
+            f"host's {_version(host)} (uname -r {host_release}), and a kernel runs "
+            "an older world but not a newer one",
+        )
+
+    match = WORLD_VERSION_RE.fullmatch(rule)
+    if match is None:  # load_config refuses these; kept for direct callers
+        raise ConfigError(f"dev_env.world: {rule!r} is not \"host\", \"latest\" or a version X.Y")
+    wanted = (int(match[1]), int(match[2]))
+    matching = [world for world in worlds if world.series == wanted]
+    if not matching:
+        raise ProvisionError(
+            f'dev_env.world = "{rule}", but no {rule} world is listed; the '
+            f"listing has {listed}"
+        )
+    return WorldChoice(newest(matching).asset, f'the newest {rule} world (dev_env.world = "{rule}")')
+
+
+def select_world(config: DevEnvConfig) -> WorldChoice:
+    """The world create and rebase build on when no --asset is given."""
+    try:
+        assets = list_world_assets(config)
+    except OSError as exc:
+        raise ProvisionError(f"cannot list {config.avalon_releases_url}: {exc}") from exc
+    host = os.uname()
+    return choose_world(assets, config.world, host.release, host.sysname)
 
 
 def validate_world_asset(asset: str) -> str:

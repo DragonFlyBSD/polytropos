@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .base import ensure_base_archive, fetch_latest_world_asset
+from .base import ensure_base_archive, published_world_sha256, select_world, validate_world_asset
 from .chroot import ChrootRunner
 from .config import DevEnvConfig, ensure_cache_dirs
 from .dsynth import write_dsynth_config
@@ -28,7 +28,7 @@ from .layout import (
     TOOL_VENV_RELATIVE,
 )
 from .locks import CacheLock
-from .log import info, phase, step_timer, warn
+from .log import info, phase, step_timer, subphase, warn
 from .names import default_env_name, target_to_branch
 from .provision import BaseProvisioner
 from .repos import RepoCache
@@ -53,6 +53,8 @@ class CreateOptions:
     oracle_profile: str
     #: A commit of the freebsd-ports branch to start on; None is the tip.
     freebsd_ref: str | None = None
+    #: The world archive to build on; None lets dev_env.world choose.
+    asset: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,8 @@ class EnvironmentBuilder:
         self.tool_branch = ""
         # Filled by resolve_freebsd_ref(), likewise; empty is the branch tip.
         self.freebsd_commit = ""
+        # Filled by choose_world(), likewise.
+        self.world_asset = ""
 
     @property
     def freebsd_branch(self) -> str:
@@ -84,6 +88,7 @@ class EnvironmentBuilder:
         self.validate()
         ensure_cache_dirs(self.config)
         self.resolve_freebsd_ref()
+        self.choose_world()
         with CacheLock(self.config.locks_dir, f"env-{self.env_name}"):
             if self.env_dir.exists():
                 raise UsageError(f"environment already exists: {self.env_name}")
@@ -111,13 +116,9 @@ class EnvironmentBuilder:
                 raise
 
     def build(self, state: EnvironmentState) -> EnvironmentState:
-        phase("[1/7] Resolving latest DragonFly world asset")
-        with step_timer("resolve latest DragonFly world asset"):
-            asset = fetch_latest_world_asset(self.config)
-
         phase("[2/7] Preparing provisioned DragonFly base")
         with step_timer("prepare provisioned DragonFly base"):
-            archive = ensure_base_archive(self.config, asset)
+            archive = ensure_base_archive(self.config, self.world_asset)
             provisioned_base = BaseProvisioner(self.config).prepare(archive)
             state = replace(state, provisioned_base_id=provisioned_base.id, updated_at=now_utc())
             self.store.save(state)
@@ -182,6 +183,8 @@ class EnvironmentBuilder:
             raise UsageError(f"unsupported backend: {self.options.backend}")
         if self.options.oracle_profile not in {"off", "local", "ci"}:
             raise UsageError("--oracle-profile must be one of: off, local, ci")
+        if self.options.asset is not None:
+            validate_world_asset(self.options.asset)
         self.validate_source_repo(
             "DeltaPorts ports tree",
             self.options.delta_root,
@@ -271,6 +274,31 @@ class EnvironmentBuilder:
         mirror = repos.refresh_remote_mirror("freebsd-ports", self.config.freebsd_ports_url)
         self.freebsd_commit = repos.resolve_on_branch(
             "freebsd-ports", mirror, self.freebsd_branch, self.options.freebsd_ref)
+
+    def choose_world(self) -> None:
+        """Choose the world archive, before anything is created (poly-vc4s).
+
+        Like --freebsd-ref: a world that cannot be chosen, or an --asset
+        Avalon does not have, found after the env exists would leave a
+        failed env behind.
+        """
+        phase("[1/7] Choosing the DragonFly world")
+        with step_timer("choose DragonFly world"):
+            if self.options.asset is None:
+                choice = select_world(self.config)
+                self.world_asset, reason = choice.asset, choice.reason
+            else:
+                self.world_asset, reason = self.options.asset, "as --asset asked"
+                if not (self.config.archives_dir / self.world_asset).is_file():
+                    try:
+                        published_world_sha256(self.config, self.world_asset)
+                    except FileNotFoundError:
+                        raise UsageError(
+                            f"{self.world_asset} is neither cached in "
+                            f"{self.config.archives_dir} nor published at "
+                            f"{self.config.avalon_releases_url}"
+                        ) from None
+        subphase(f"{self.world_asset}: {reason}")
 
     def clone_freebsd(self, repos: RepoCache, mirror: Path, branch: str) -> None:
         """Clone the branch, then move it to --freebsd-ref's commit if one was given.
