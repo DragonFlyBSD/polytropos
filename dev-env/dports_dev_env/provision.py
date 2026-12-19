@@ -17,6 +17,15 @@ from .mounts import mounts_under, unmount_targets, unmount_under
 from .runtime import prepare_root_runtime
 
 
+#: The pkg every provisioning call runs. pkg-static is pkg statically
+#: linked: same program, same options, and it ships wherever pkg does. The
+#: dynamic pkg links the world's private LibreSSL, so on a world newer than
+#: its packages (the first builds of a new ABI, with dev_env.pkg_options
+#: pointing at the previous one) it cannot load: the 6.6 pkg wants
+#: libprivate_ssl.so.53, and the 6.7-DEV world ships .so.60 (poly-q9fo).
+PKG = "pkg-static"
+
+
 class BaseProvisioner:
     def __init__(self, config: DevEnvConfig) -> None:
         self.config = config
@@ -118,11 +127,11 @@ class BaseProvisioner:
         self.prepare_mountpoints(root)
 
     def run_pkg(self, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-        """Run pkg in the chroot with dev_env.pkg_options in front of the
-        subcommand. Every pkg call that builds a base comes through here."""
+        """Run pkg-static in the chroot with dev_env.pkg_options in front of
+        the subcommand. Every pkg call that builds a base comes through here."""
         options = [word for option in self.config.pkg_options for word in ("-o", option)]
         return ChrootRunner(root).run(
-            ["pkg", *options, *args],
+            [PKG, *options, *args],
             env={"ASSUME_ALWAYS_YES": "yes"},
         )
 
@@ -133,14 +142,14 @@ class BaseProvisioner:
         if options:
             info("every pkg call gets dev_env.pkg_options: "
                  + " ".join(f"-o {option}" for option in options))
-        if not command_exists(root, "pkg"):
+        if not command_exists(root, PKG):
             subphase("bootstrapping pkg from /usr")
-            info("pkg is not present; bootstrapping it from /usr"
+            info(f"{PKG} is not present; bootstrapping pkg from /usr"
                  + (", with dev_env.pkg_options in its environment" if options else ""))
-            # A world has no pkg, so this runs on every new base. It runs
-            # the world's pkg-static from /usr/Makefile, where -o cannot be
-            # added; pkg reads its options from the environment too, as
-            # that Makefile's own ABIVERS does (poly-d7ca).
+            # A world has no pkg, so this runs on every new base. /usr/Makefile
+            # fetches a bootstrap pkg-static and runs it, and -o cannot be
+            # added there; pkg reads its options from the environment too,
+            # as that Makefile's own ABIVERS does (poly-d7ca).
             environment = {key: value for key, _, value in (o.partition("=") for o in options)}
             result = runner.run_shell("cd /usr && make pkg-bootstrap >/dev/null", env=environment)
             if result.returncode != 0:

@@ -130,7 +130,7 @@ def recorded(monkeypatch):
         env = dict(word.split("=", 1) for word in rest[:split])
         argv = rest[split:]
         calls.append((env, argv))
-        if argv[0] == "pkg":
+        if argv[0] == "pkg-static":
             words = argv[1:]
             while words[0] == "-o":
                 words = words[2:]
@@ -146,7 +146,7 @@ def recorded(monkeypatch):
         return subprocess.CompletedProcess(command, 0, state["profile_python"], "")
 
     def command_exists(_root, command):
-        if command == "pkg":
+        if command == "pkg-static":
             return state["pkg"]
         if command.startswith("python"):
             return state["python"]
@@ -167,10 +167,10 @@ def recorded(monkeypatch):
             self.state = state
 
         def pkg(self):
-            return [argv for _env, argv in calls if argv[0] == "pkg"]
+            return [argv for _env, argv in calls if argv[0] == "pkg-static"]
 
         def pkg_environments(self):
-            return [env for env, argv in calls if argv[0] == "pkg"]
+            return [env for env, argv in calls if argv[0] == "pkg-static"]
 
         def pkg_bootstrap(self):
             """The environment of each make pkg-bootstrap run."""
@@ -191,7 +191,7 @@ def test_every_pkg_call_of_a_provisioning_carries_the_options(
     recorded.state["profile_python"] = config.runtime_profile.python
     BaseProvisioner(config).bootstrap(tmp_path / "root")
 
-    prefix = ["pkg"] + [w for option in options for w in ("-o", option)]
+    prefix = ["pkg-static"] + [w for option in options for w in ("-o", option)]
     pkg_calls = recorded.pkg()
     assert all(argv[:len(prefix)] == prefix for argv in pkg_calls), pkg_calls
     subcommands = [argv[len(prefix)] for argv in pkg_calls]
@@ -199,6 +199,9 @@ def test_every_pkg_call_of_a_provisioning_carries_the_options(
     # profile, then one install per optional package.
     installs = 4 + len(config.tool_pkgs_optional)
     assert subcommands == ["bootstrap", "update", *["install"] * installs, "clean"]
+    # pkg-static only: the dynamic pkg cannot load on a world newer than
+    # its packages (poly-q9fo).
+    assert not [argv for _env, argv in recorded.calls if argv[0] == "pkg"]
     # -o only: none of the options rides in a pkg call's environment.
     assert all(env["ASSUME_ALWAYS_YES"] == "yes" and not env.keys() & {"IGNORE_OSVERSION", "ABI"}
                for env in recorded.pkg_environments())
@@ -254,7 +257,8 @@ def test_a_failing_pkg_bootstrap_names_the_options(config_with, recorded, tmp_pa
 def test_provision_spells_a_pkg_command_in_one_place():
     """Any other spelling of a pkg argv would miss the options."""
     text = (REPO / "dev-env" / "dports_dev_env" / "provision.py").read_text()
-    assert len(re.findall(r'\[\s*"pkg"', text)) == 1
+    assert len(re.findall(r'\[\s*PKG\s*,', text)) == 1
+    assert not re.findall(r'\[\s*"pkg(-static)?"', text)
 
 
 def test_a_failing_update_warns_naming_the_options(config_with, recorded, tmp_path, capsys):

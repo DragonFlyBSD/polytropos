@@ -142,11 +142,19 @@ def _run_in_env(env: str, *argv: str, timeout: int = 10) -> subprocess.Completed
     )
 
 
+#: pkg-static, not pkg: on an env whose world is newer than its packages
+#: (the first builds of a new ABI) the dynamic pkg cannot load the world's
+#: private LibreSSL, and every package would read as missing. Same program,
+#: statically linked. Kept here, not imported from dports_dev_env, so this
+#: module imports without it (poly-q9fo).
+_PKG = "pkg-static"
+
+
 def _check_python_runtime(env: str) -> HealthCheck:
     """Verify the runtime profile's packages are installed in the chroot.
 
     One subprocess per pkg would be wasteful, so we use a single
-    ``pkg info -e`` form before probing individual missing packages.
+    ``pkg-static info -e`` form before probing individual missing packages.
     """
     try:
         profile_name, runtime_pkgs = _runtime_profile(env)
@@ -157,12 +165,12 @@ def _check_python_runtime(env: str) -> HealthCheck:
             operator_action="recreate the env",
         )
     try:
-        p = _run_in_env(env, "pkg", "info", "-e", *runtime_pkgs, timeout=15)
+        p = _run_in_env(env, _PKG, "info", "-e", *runtime_pkgs, timeout=15)
     except subprocess.TimeoutExpired:
         return HealthCheck(
             name="python_runtime", status="broken",
-            detail="pkg info -e timed out (>15s)",
-            operator_action="check that pkg works inside the env",
+            detail=f"{_PKG} info -e timed out (>15s)",
+            operator_action=f"check that {_PKG} works inside the env",
         )
     except FileNotFoundError as exc:
         return HealthCheck(
@@ -176,14 +184,14 @@ def _check_python_runtime(env: str) -> HealthCheck:
             name="python_runtime", status="ok",
             detail=f"all {len(runtime_pkgs)} packages present from runtime profile {profile_name}",
         )
-    # pkg info -e returns 70 (EX_SOFTWARE) when at least one package is
+    # pkg-static info -e returns 70 (EX_SOFTWARE) when at least one package is
     # missing. We can't tell which without re-running, but the stderr
     # usually lists them. Probe per-pkg to give a precise list, since
     # the operator_action depends on it.
     missing: list[str] = []
     for pkg in runtime_pkgs:
         try:
-            one = _run_in_env(env, "pkg", "info", "-e", pkg, timeout=5)
+            one = _run_in_env(env, _PKG, "info", "-e", pkg, timeout=5)
         except subprocess.TimeoutExpired:
             missing.append(pkg)
             continue

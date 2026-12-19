@@ -258,12 +258,16 @@ if [ "$needs_install" -eq 1 ]; then
     if [ "$(uname -s)" = "DragonFly" ]; then
         REQUIRED_DFLY_PKGS=$(runtime_profile_packages)
         missing_pkgs=
+        # pkg-static, not pkg: in a dev-env on a world newer than its
+        # packages (the first builds of a new ABI) the dynamic pkg cannot
+        # load the world's private LibreSSL, and every package would read
+        # as missing. Same program, statically linked (poly-q9fo).
         for p in $REQUIRED_DFLY_PKGS; do
-            pkg info -e "$p" >/dev/null 2>&1 || missing_pkgs="$missing_pkgs $p"
+            pkg-static info -e "$p" >/dev/null 2>&1 || missing_pkgs="$missing_pkgs $p"
         done
         if [ -n "$missing_pkgs" ]; then
             printf '%s\n' "dportsv3: missing DragonFly packages required for the generator/tracker venv:" >&2
-            printf '%s\n' "  pkg install$missing_pkgs" >&2
+            printf '%s\n' "  pkg-static install$missing_pkgs" >&2
             printf '%s\n' "These satisfy pydantic / fastapi / uvicorn[standard] without pulling Rust-built wheels." >&2
             printf '%s\n' "Re-run dportsv3 after installing." >&2
             exit 1

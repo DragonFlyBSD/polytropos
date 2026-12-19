@@ -257,11 +257,11 @@ host uses it.
 
 ### pkg options
 
-Provisioning runs pkg with fixed arguments: `pkg bootstrap -yf`,
-`pkg update -f`, `pkg install -y …` and `pkg clean -ay`. To give pkg
-configuration options, for instance when the world archive and the package
-repository disagree about the OS version, list them in the `[dev_env]`
-section of `polytropos.toml`, without the `-o`:
+Provisioning runs `pkg-static` with fixed arguments: `bootstrap -yf`,
+`update -f`, `install -y …` and `clean -ay`. To give pkg configuration
+options, for instance when the world archive and the package repository
+disagree about the OS version, list them in the `[dev_env]` section of
+`polytropos.toml`, without the `-o`:
 
 ```toml
 [dev_env]
@@ -271,11 +271,11 @@ pkg_options = ["IGNORE_OSVERSION=yes"]
 Each entry becomes `-o KEY=VALUE` in front of the subcommand of every pkg call
 that builds a base, and the run log names them when provisioning starts. A
 world comes without pkg, so the first step is `make pkg-bootstrap` in `/usr`,
-which runs the world's own `pkg-static` from `/usr/Makefile`, where no `-o` can
-be added. It gets the options as environment variables instead, which pkg reads
-the same way but only under the name in capitals. So write `KEY` in capitals,
-as `pkg.conf` spells it; an entry that is not `KEY=VALUE` that way stops the
-command before anything runs.
+which fetches a bootstrap `pkg-static` and runs it from `/usr/Makefile`, where
+no `-o` can be added. It gets the options as environment variables instead,
+which pkg reads the same way but only under the name in capitals. So write
+`KEY` in capitals, as `pkg.conf` spells it; an entry that is not `KEY=VALUE`
+that way stops the command before anything runs.
 
 A failing `pkg update` is a warning that names the options; the required
 package installs that follow still stop provisioning when pkg cannot work.
@@ -284,6 +284,27 @@ The options are a base input: setting or changing them provisions a new base
 on the next `create` or `rebase`, while bases built with none keep their ids.
 They apply to provisioning only. pkg run later inside an env, by hand or for an
 install hint, does not get them; pass `-o` yourself there.
+
+### Building for a new ABI
+
+To build the packages for a new ABI from a dev-env, the env runs on a world of
+that ABI before any packages exist for it, and takes its tools from the
+previous ABI. A 6.7-DEV world asks for `dragonfly:6.8`, which the mirror has no
+packages for until they are built, so:
+
+```toml
+[dev_env]
+pkg_options = ["ABI=dragonfly:6.6:x86:64"]
+```
+
+The dynamic `pkg` cannot load in such an env. It links the world's private
+LibreSSL, and the 6.6 `pkg` wants `libprivate_ssl.so.53` where the 6.7-DEV
+world ships `.so.60`. Nothing else the env installs uses those libraries. So
+everything that runs pkg in an env runs `pkg-static`, which is the same program
+statically linked: provisioning, `bin/dportsv3`'s check of the runtime profile,
+and the agent's `python_runtime` health check. In the env's shell, type
+`pkg-static` where you would type `pkg`. dsynth builds pkg from the ports tree
+for its own use, so it does not need the env's.
 
 The generator virtualenv cache is keyed by what the venv is built from, not by
 the provisioned base:

@@ -114,7 +114,7 @@ def test_python_runtime_checks_the_profile_the_base_was_provisioned_with(monkeyp
     c = health._check_python_runtime("env")
     assert c.status == "ok"
     assert "dportsv3-py311" in c.detail
-    assert seen == [("pkg", "info", "-e", *_py311_profile().packages)]
+    assert seen == [("pkg-static", "info", "-e", *_py311_profile().packages)]
 
 
 def test_python_runtime_falls_back_to_the_default_profile(monkeypatch):
@@ -130,7 +130,7 @@ def test_python_runtime_falls_back_to_the_default_profile(monkeypatch):
     _patch_run(monkeypatch, fake)
     c = health._check_python_runtime("env")
     assert c.status == "ok"
-    assert seen == [("pkg", "info", "-e", *load_runtime_profile().packages)]
+    assert seen == [("pkg-static", "info", "-e", *load_runtime_profile().packages)]
 
 
 def test_provisioned_profile_reads_the_envs_base(set_setting, tmp_path):
@@ -172,7 +172,7 @@ def test_python_runtime_missing_some(monkeypatch):
 
     def fake(env, *argv, **kw):
         calls["n"] += 1
-        # First call is the bulk `pkg info -e <all>` — return rc=70.
+        # First call is the bulk `pkg-static info -e <all>` — return rc=70.
         if calls["n"] == 1:
             return _FakeCP(returncode=70, stderr="pkg: not installed: ...")
         # Subsequent calls are per-pkg. The argument after "info -e" is the pkg name.
@@ -329,7 +329,7 @@ def test_check_propagates_broken_to_aggregate(monkeypatch, tmp_path):
 
     def fake(env, *argv, **kw):
         # python_runtime bulk check fails; per-pkg loop says all missing.
-        if argv[0] == "pkg":
+        if argv[0] == "pkg-static":
             return _FakeCP(returncode=1)
         return _FakeCP(returncode=0)
 
