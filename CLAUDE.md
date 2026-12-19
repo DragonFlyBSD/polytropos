@@ -98,6 +98,46 @@ from memory.
 Read the bead before acting on it. A remembered summary is not the bead: notes
 get corrected, and any line numbers they cite go stale as soon as the file moves.
 
+## Working a bead
+
+When asked to do a bead ("the usual process"), take these steps in this
+order. Do not skip or reorder any.
+
+1. **Read the bead.** Run `bd show <id>` and read all of it: description,
+   design, acceptance and notes.
+2. **Read the code** it touches, and the tests and docs around it.
+3. **Revisit the bead.** If the code disagrees with the bead, or a design
+   point is still open, update the bead (design, acceptance) before writing
+   code. If a decision is the user's, ask. Then `bd update <id> --claim`.
+4. **Implement**, with tests.
+5. **Re-review, before committing.** Review all of the change, every time,
+   not only the parts that felt risky:
+   - Re-read the whole diff, file by file: code, tests and docs.
+   - Go through the bead's acceptance criteria one at a time, and note in
+     the bead whether each one is met.
+   - Revert each part of the change in turn and check that a test fails.
+     If no test catches a part, add one.
+   - Run the full test suite, and mypy on the packages changed: no new
+     errors in the files touched.
+   - Fix what the review finds, then review the fixes the same way.
+6. **Commit the code locally.** Working a bead this way gives the
+   authority to commit. Never push. bd stages `.beads/issues.jsonl` by
+   itself, so unstage it from the code commit. Message: subject
+   `area: what changed`, at most 72 characters; body wrapped at 72 with
+   the why, the bead ids, the facts checked and what was tested.
+7. **Update the bead, then commit the export.** Add a note naming the
+   commit. Close the bead when every acceptance criterion is met.
+   Otherwise leave it open and say what is left (for example, a check on
+   a builder). Then write the export with
+   `bd export -o .beads/issues.jsonl` (the automatic one can lag behind)
+   and commit it on its own.
+8. **Summarize, briefly:**
+   - what changed;
+   - what the re-review found and what was fixed ("nothing" if nothing);
+   - test results;
+   - bead status;
+   - what needs pushing (`git push`, `bd dolt push`).
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker
 
