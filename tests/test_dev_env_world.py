@@ -9,6 +9,7 @@ say, version first, not as strings.
 
 from __future__ import annotations
 
+import http.client
 from pathlib import Path
 
 import pytest
@@ -147,6 +148,21 @@ def test_names_that_do_not_parse_are_left_out():
     assert choose_world([odd, DEV65], "latest", "6.7-DEVELOPMENT").asset == DEV65
     with pytest.raises(ProvisionError, match="could not locate"):
         choose_world([odd], "latest", "6.7-DEVELOPMENT")
+
+
+@pytest.mark.parametrize("failure", [
+    OSError("no route to host"),
+    http.client.IncompleteRead(b"<html>"),
+])
+def test_a_listing_that_fails_is_an_error_not_a_traceback(monkeypatch, failure):
+    config = type("C", (), {"world": "latest", "avalon_releases_url": "https://avalon.example/r/"})()
+
+    def fail(config):
+        raise failure
+
+    monkeypatch.setattr(base, "list_world_assets", fail)
+    with pytest.raises(ProvisionError, match="cannot list https://avalon.example/r/"):
+        base.select_world(config)
 
 
 def test_select_world_reads_the_listing_and_uname(monkeypatch):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -135,9 +136,11 @@ def choose_world(
     """The world dev_env.world = ``rule`` picks from ``assets`` (poly-vc4s).
 
     "host": the newest world of the host's version, read from uname -r
-    (``host_release``; ``host_system`` is uname -s). A chroot runs on the host's kernel, which runs an
-    older world but not a newer one, so with no world of its version the
-    newest of an older version will do, and the reason says so.
+    (``host_release``; ``host_system`` is uname -s). A chroot runs on the
+    host's kernel, which runs an older world but not a newer one, so with
+    no world of its version the newest of an older version will do, and
+    the reason says so. The match is by X.Y only: on a dev host the newest
+    world of its version can be a few days newer than its kernel.
     "latest": the newest world, whatever the host runs.
     "X.Y": the newest world of that version.
 
@@ -200,7 +203,9 @@ def select_world(config: DevEnvConfig) -> WorldChoice:
     """The world create and rebase build on when no --asset is given."""
     try:
         assets = list_world_assets(config)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
+        # create lists before it records anything, so an exception other
+        # than a DevEnvError here would reach the operator as a traceback.
         raise ProvisionError(f"cannot list {config.avalon_releases_url}: {exc}") from exc
     host = os.uname()
     return choose_world(assets, config.world, host.release, host.sysname)

@@ -77,7 +77,7 @@ class EnvironmentBuilder:
         self.tool_branch = ""
         # Filled by resolve_freebsd_ref(), likewise; empty is the branch tip.
         self.freebsd_commit = ""
-        # Filled by choose_world(), likewise.
+        # Filled by resolve_world(), likewise.
         self.world_asset = ""
 
     @property
@@ -88,7 +88,7 @@ class EnvironmentBuilder:
         self.validate()
         ensure_cache_dirs(self.config)
         self.resolve_freebsd_ref()
-        self.choose_world()
+        self.resolve_world()
         with CacheLock(self.config.locks_dir, f"env-{self.env_name}"):
             if self.env_dir.exists():
                 raise UsageError(f"environment already exists: {self.env_name}")
@@ -275,7 +275,7 @@ class EnvironmentBuilder:
         self.freebsd_commit = repos.resolve_on_branch(
             "freebsd-ports", mirror, self.freebsd_branch, self.options.freebsd_ref)
 
-    def choose_world(self) -> None:
+    def resolve_world(self) -> None:
         """Choose the world archive, before anything is created (poly-vc4s).
 
         Like --freebsd-ref: a world that cannot be chosen, or an --asset

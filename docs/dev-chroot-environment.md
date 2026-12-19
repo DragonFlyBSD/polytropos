@@ -80,7 +80,8 @@ version, as `uname -r` gives it: 6.6 on `6.6-RELEASE`, 6.7 on
 an older version is used, and the create or rebase says so. Today that is the
 case on a release: Avalon publishes dev worlds (`DEV`) only, so a 6.6 host
 gets the last 6.5-DEV world. Release worlds (`REL`) are picked up the same way
-once Avalon publishes them.
+once Avalon publishes them. The match is by version only: on a dev host the
+newest world of its version can be a few days newer than its kernel.
 
 `dev_env.world` in `polytropos.toml` changes the rule:
 
