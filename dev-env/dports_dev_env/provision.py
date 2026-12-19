@@ -117,6 +117,15 @@ class BaseProvisioner:
         self.wipe_cache_dirs(root)
         self.prepare_mountpoints(root)
 
+    def run_pkg(self, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run pkg in the chroot with dev_env.pkg_options in front of the
+        subcommand. Every pkg call that builds a base comes through here."""
+        options = [word for option in self.config.pkg_options for word in ("-o", option)]
+        return ChrootRunner(root).run(
+            ["pkg", *options, *args],
+            env={"ASSUME_ALWAYS_YES": "yes"},
+        )
+
     def bootstrap_pkg(self, root: Path) -> None:
         runner = ChrootRunner(root)
         if not command_exists(root, "pkg"):
@@ -126,15 +135,28 @@ class BaseProvisioner:
             if result.returncode != 0:
                 raise ProvisionError("failed to bootstrap pkg inside the chroot")
         subphase("refreshing pkg repository")
-        runner.run(["pkg", "bootstrap", "-yf"], env={"ASSUME_ALWAYS_YES": "yes"})
-        runner.run(["pkg", "update", "-f"], env={"ASSUME_ALWAYS_YES": "yes"})
+        options = self.config.pkg_options
+        if options:
+            info("every pkg call gets dev_env.pkg_options: "
+                 + " ".join(f"-o {option}" for option in options))
+        # Fails on DragonFly, which has no pkg(7) for pkg to hand -f to:
+        # "pkg(7) bootstrapper not found at /usr/sbin/pkg" in every recent
+        # provisioning log on a builder. Its status has never been checked,
+        # and is not now; a warning would fire on every base (poly-d7ca).
+        self.run_pkg(root, "bootstrap", "-yf")
+        result = self.run_pkg(root, "update", "-f")
+        if result.returncode != 0:
+            # Not fatal, as before: the required installs that follow stop
+            # provisioning when pkg cannot work. This says where it broke.
+            warn(f"pkg update -f failed (exit {result.returncode})"
+                 + (f"; dev_env.pkg_options in use: {' '.join(options)}" if options else ""))
 
     def install_bootstrap_packages(self, root: Path) -> None:
         if not self.config.bootstrap_pkgs:
             return
         subphase(f"installing bootstrap packages ({len(self.config.bootstrap_pkgs)})")
         info(f"installing bootstrap packages {' '.join(self.config.bootstrap_pkgs)}")
-        result = ChrootRunner(root).run(["pkg", "install", "-y", *self.config.bootstrap_pkgs], env={"ASSUME_ALWAYS_YES": "yes"})
+        result = self.run_pkg(root, "install", "-y", *self.config.bootstrap_pkgs)
         if result.returncode != 0:
             raise ProvisionError("failed to install bootstrap packages in chroot")
 
@@ -143,7 +165,7 @@ class BaseProvisioner:
             return
         subphase(f"installing required packages ({len(self.config.tool_pkgs_required)})")
         info(f"installing required packages {' '.join(self.config.tool_pkgs_required)}")
-        result = ChrootRunner(root).run(["pkg", "install", "-y", *self.config.tool_pkgs_required], env={"ASSUME_ALWAYS_YES": "yes"})
+        result = self.run_pkg(root, "install", "-y", *self.config.tool_pkgs_required)
         if result.returncode != 0:
             raise ProvisionError("failed to install required packages in chroot")
 
@@ -154,7 +176,7 @@ class BaseProvisioner:
         for package in self.config.python_pkgs:
             subphase(f"installing python candidate {package}")
             info(f"installing python candidate {package}")
-            result = ChrootRunner(root).run(["pkg", "install", "-y", package], env={"ASSUME_ALWAYS_YES": "yes"})
+            result = self.run_pkg(root, "install", "-y", package)
             if result.returncode != 0:
                 warn(f"python candidate unavailable or failed: {package}")
             if self.find_python(root):
@@ -184,7 +206,7 @@ class BaseProvisioner:
         subphase(f"installing optional packages ({len(self.config.tool_pkgs_optional)})")
         for package in self.config.tool_pkgs_optional:
             info(f"installing optional package {package}")
-            result = ChrootRunner(root).run(["pkg", "install", "-y", package], env={"ASSUME_ALWAYS_YES": "yes"})
+            result = self.run_pkg(root, "install", "-y", package)
             if result.returncode != 0:
                 warn(f"optional package unavailable or failed: {package}")
 
@@ -200,10 +222,7 @@ class BaseProvisioner:
             f"installing runtime profile {self.config.runtime_profile.name} packages "
             + " ".join(packages)
         )
-        result = ChrootRunner(root).run(
-            ["pkg", "install", "-y", *packages],
-            env={"ASSUME_ALWAYS_YES": "yes"},
-        )
+        result = self.run_pkg(root, "install", "-y", *packages)
         if result.returncode != 0:
             raise ProvisionError(
                 f"failed to install runtime profile {self.config.runtime_profile.name} packages"
@@ -261,10 +280,7 @@ class BaseProvisioner:
     def run_pkg_clean(self, root: Path) -> None:
         """Run ``pkg clean -ay`` inside the chroot. Needs live mounts."""
         info("cleaning package caches from provisioned base")
-        ChrootRunner(root).run(
-            ["pkg", "clean", "-ay"],
-            env={"ASSUME_ALWAYS_YES": "yes"},
-        )
+        self.run_pkg(root, "clean", "-ay")
 
     def wipe_cache_dirs(self, root: Path) -> None:
         """Wipe contents of cache directories on the unmounted base.
@@ -302,5 +318,6 @@ class BaseProvisioner:
                 "packages": self.config.runtime_profile.packages,
             },
             "optional_packages": self.config.tool_pkgs_optional,
+            "pkg_options": self.config.pkg_options,
         }
         (base_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,7 @@ class DevEnvConfig:
     python_pkgs: list[str]
     tool_pkgs_optional: list[str]
     python_commands: list[str]
+    pkg_options: list[str]
     runtime_profile: RuntimeProfile
     dsynth_builders: int
     dsynth_jobs: int
@@ -97,6 +99,14 @@ SETTINGS: list[Setting] = [
     Setting("dev_env.python_commands", "list",
             ["python3", "python3.13", "python3.12", "python3.11"],
             "Interpreter names tried, in order."),
+    Setting("dev_env.pkg_options", "list", [],
+            "pkg configuration options for provisioning, as KEY=VALUE.\n"
+            "\n"
+            "Each becomes -o KEY=VALUE on every pkg call that builds a base\n"
+            "(bootstrap, update, install, clean), for when the world archive\n"
+            "and the package repository disagree, e.g.\n"
+            "[\"IGNORE_OSVERSION=yes\"]. A change provisions a new base. pkg run\n"
+            "later inside an env does not get them (poly-d7ca)."),
     Setting("dev_env.dsynth_builders", "int", 2,
             "Parallel dsynth builders. Must be positive."),
     Setting("dev_env.dsynth_jobs", "int", 2,
@@ -202,6 +212,7 @@ def load_config() -> DevEnvConfig:
         python_pkgs=list(value("python_pkgs")),
         tool_pkgs_optional=list(value("tool_pkgs_optional")),
         python_commands=list(value("python_commands")),
+        pkg_options=_pkg_options(list(value("pkg_options"))),
         runtime_profile=load_runtime_profile(),
         dsynth_builders=_positive("dev_env.dsynth_builders",
                                   value("dsynth_builders")),
@@ -214,6 +225,21 @@ def _positive(path: str, value: int) -> int:
     if int(value) <= 0:
         raise ConfigError(f"{path} must be a positive integer, got {value!r}")
     return int(value)
+
+
+_PKG_OPTION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _pkg_options(entries: list[str]) -> list[str]:
+    """``entries`` if each is NAME=VALUE, else raise naming the first
+    that is not. The value is one argv word, so anything goes there."""
+    for entry in entries:
+        if not _PKG_OPTION.match(entry):
+            raise ConfigError(
+                f"dev_env.pkg_options: {entry!r} is not KEY=VALUE "
+                "(write the option, e.g. \"IGNORE_OSVERSION=yes\", without -o)"
+            )
+    return entries
 
 
 def without_words(values: list[str], excluded: list[str]) -> list[str]:

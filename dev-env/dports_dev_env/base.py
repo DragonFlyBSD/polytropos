@@ -104,7 +104,8 @@ def ensure_base_archive(config: DevEnvConfig, asset: str) -> BaseArchive:
         return BaseArchive(asset=asset, path=path, sha256=file_sha256(path))
 
 
-def provisioned_base_id(config: DevEnvConfig, archive: BaseArchive) -> str:
+def provisioned_base_inputs(config: DevEnvConfig, archive: BaseArchive) -> dict:
+    """What a provisioned base is built from; its id is their hash."""
     data = {
         "schema": PROVISION_SCHEMA,
         "asset": archive.asset,
@@ -123,6 +124,15 @@ def provisioned_base_id(config: DevEnvConfig, archive: BaseArchive) -> str:
         "optional_packages": config.tool_pkgs_optional,
         "helper_signature": helper_signature(),
     }
+    # Only when set: an always-present key would change every base id, and
+    # every env's next rebase would provision again for nothing (poly-d7ca).
+    if config.pkg_options:
+        data["pkg_options"] = config.pkg_options
+    return data
+
+
+def provisioned_base_id(config: DevEnvConfig, archive: BaseArchive) -> str:
+    data = provisioned_base_inputs(config, archive)
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()[:12]
 

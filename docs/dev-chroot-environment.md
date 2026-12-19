@@ -53,7 +53,8 @@ This will:
    linked to it), polytropos and FreeBSD ports from cached mirrors, and export
    the DPorts tree into the env,
 7. run `cd /usr && make pkg-bootstrap` when `pkg` is missing, then bootstrap a
-   few development tools and the default runtime profile inside the chroot,
+   few development tools and the default runtime profile inside the chroot
+   (see [pkg options](#pkg-options) for passing `-o` to those pkg calls),
 8. generate `/etc/dsynth/dsynth.ini` and the env-specific dsynth make config,
 9. mark the environment ready,
 10. run `compose` with `--oracle-profile off` and `--lock-root /work/DPorts`,
@@ -190,11 +191,11 @@ or `destroy` it.
 
 To go back, rebase with `--asset` and the old world's name (printed at the
 end of a rebase). That reuses the old base only while the base inputs
-(package lists, runtime profile, helper scripts) are unchanged, and only while
-the old archive is still in `bases/archives` or on Avalon, which keeps about
-two months of worlds. When the old base was provisioned with another runtime
-profile than the default, the end of the rebase says so: set
-`DPORTS_DEV_RUNTIME_PROFILE` to that profile to reuse the base.
+(package lists, runtime profile, pkg options, helper scripts) are unchanged,
+and only while the old archive is still in `bases/archives` or on Avalon,
+which keeps about two months of worlds. When the old base was provisioned
+with another runtime profile than the default, the end of the rebase says
+so: set `DPORTS_DEV_RUNTIME_PROFILE` to that profile to reuse the base.
 
 ## List
 
@@ -231,13 +232,13 @@ By default the helper stores state under `~/.cache/dports-dev/`:
 - `envs/<name>/writable/`: per-env writable trees mounted over `/work`,
   `/root`, `/tmp`, `/var/tmp`, `/etc/dsynth`, and `/construction`
 
-The provisioned base cache is keyed by the Avalon world asset and configured
-tool package lists, including the selected runtime profile from
-`dev-env/dports_dev_env/runtime-profiles.toml`. It sits inside the package
-rather than beside it because the generator reads the same manifest — the
-agent's `python_runtime` health check falls back to it for a base that does
-not record its profile — and can only reach it through the installed
-package. Fresh envs mount this
+The provisioned base cache is keyed by the Avalon world asset, the configured
+tool package lists, the pkg options when any are set, and the selected runtime
+profile from `dev-env/dports_dev_env/runtime-profiles.toml`. That manifest
+sits inside the package rather than beside it because the generator reads
+the same manifest — the agent's `python_runtime` health check falls back to
+it for a base that does not record its profile — and can only reach it
+through the installed package. Fresh envs mount this
 provisioned root read-only and layer small writable per-env directories over the
 paths that need mutation, avoiding both repeated `pkg-bootstrap` work and full
 root copies.
@@ -253,6 +254,30 @@ working: each base records the profile it was provisioned with, the agent's
 `python_runtime` check reads that record, and `bin/dportsv3` checks the profile
 that matches the interpreter it runs. So keep the old profile until no env or
 host uses it.
+
+### pkg options
+
+Provisioning runs pkg with fixed arguments: `pkg bootstrap -yf`,
+`pkg update -f`, `pkg install -y …` and `pkg clean -ay`. To give pkg
+configuration options, for instance when the world archive and the package
+repository disagree about the OS version, list them in the `[dev_env]`
+section of `polytropos.toml`, without the `-o`:
+
+```toml
+[dev_env]
+pkg_options = ["IGNORE_OSVERSION=yes"]
+```
+
+Each entry becomes `-o KEY=VALUE` in front of the subcommand of every pkg call
+that builds a base, and the run log names them when provisioning starts. An
+entry that is not `KEY=VALUE` stops the command before anything runs. A failing
+`pkg update` is a warning that names the options; the required package installs
+that follow still stop provisioning when pkg cannot work.
+
+The options are a base input: setting or changing them provisions a new base
+on the next `create` or `rebase`, while bases built with none keep their ids.
+They apply to provisioning only. pkg run later inside an env, by hand or for an
+install hint, does not get them; pass `-o` yourself there.
 
 The generator virtualenv cache is keyed by what the venv is built from, not by
 the provisioned base:

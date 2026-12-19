@@ -116,7 +116,8 @@ def _rebase(
     if target.asset == current_asset and target.base_id != old_id:
         to_user(
             f"{name}: the world is unchanged, but the base inputs changed (packages, "
-            f"runtime profile or helper scripts), so {target.asset} is provisioned again"
+            f"runtime profile, pkg options or helper scripts), so {target.asset} is "
+            "provisioned again"
         )
     if entry.status == "rebasing":
         to_user(f"{name} is in status 'rebasing': resuming an interrupted rebase")
