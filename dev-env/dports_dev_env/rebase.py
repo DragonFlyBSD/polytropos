@@ -124,8 +124,8 @@ def _rebase(
     if target.asset == current_asset and target.base_id != old_id:
         to_user(
             f"{name}: the world is unchanged, but the base inputs changed (packages, "
-            f"runtime profile, pkg options or helper scripts), so {target.asset} is "
-            "provisioned again"
+            "runtime profile, pkg options, pkg repositories or helper scripts), so "
+            f"{target.asset} is provisioned again"
         )
     if entry.status == "rebasing":
         to_user(f"{name} is in status 'rebasing': resuming an interrupted rebase")
@@ -150,6 +150,12 @@ def _rebase(
             f"downloaded {target.asset} has sha256 {archive.sha256}, but Avalon publishes "
             f"{target.sha256} for it; moved it to {bad}"
         )
+    if provisioned_base_id(config, archive) != target.base_id:
+        # Same archive, so a file:// repository's catalogue was rebuilt while
+        # the world downloaded. Found now, not after provisioning.
+        raise UsageError(
+            "a repository in dev_env.pkg_repositories changed since this rebase started; "
+            "nothing was changed, run it again")
     provisioned = BaseProvisioner(config).prepare(archive)
     if provisioned.id != target.base_id:
         raise StateError(f"provisioned base {provisioned.id}, expected {target.base_id}")

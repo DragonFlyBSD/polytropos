@@ -228,7 +228,8 @@ warning that the target is older. Set `dev_env.world` to keep it where it is.
 
 To go back, rebase with `--asset` and the old world's name (printed at the
 end of a rebase). That reuses the old base only while the base inputs
-(package lists, runtime profile, pkg options, helper scripts) are unchanged,
+(package lists, runtime profile, pkg options, pkg repositories, helper
+scripts) are unchanged,
 and only while the old archive is still in `bases/archives` or on Avalon,
 which keeps about two months of worlds. When the old base was provisioned
 with another runtime profile than the default, the end of the rebase says
@@ -270,15 +271,15 @@ By default the helper stores state under `~/.cache/dports-dev/`:
   `/root`, `/tmp`, `/var/tmp`, `/etc/dsynth`, and `/construction`
 
 The provisioned base cache is keyed by the Avalon world asset, the configured
-tool package lists, the pkg options when any are set, and the selected runtime
-profile from `dev-env/dports_dev_env/runtime-profiles.toml`. That manifest
-sits inside the package rather than beside it because the generator reads
-the same manifest — the agent's `python_runtime` health check falls back to
-it for a base that does not record its profile — and can only reach it
-through the installed package. Fresh envs mount this
-provisioned root read-only and layer small writable per-env directories over the
-paths that need mutation, avoiding both repeated `pkg-bootstrap` work and full
-root copies.
+tool package lists, the pkg options and pkg repositories when any are set, and
+the selected runtime profile from
+`dev-env/dports_dev_env/runtime-profiles.toml`. That manifest sits inside the
+package rather than beside it because the generator reads the same manifest —
+the agent's `python_runtime` health check falls back to it for a base that
+does not record its profile — and can only reach it through the installed
+package. Fresh envs mount this provisioned root read-only and layer small
+writable per-env directories over the paths that need mutation, avoiding both
+repeated `pkg-bootstrap` work and full root copies.
 
 Runtime profiles declare the DragonFly packages required by the repo tooling
 inside the chroot. The default profile is installed automatically during
@@ -322,6 +323,77 @@ on the next `create` or `rebase`, while bases built with none keep their ids.
 They apply to provisioning only. pkg run later inside an env, by hand or for an
 install hint, does not get them; pass `-o` yourself there.
 
+### pkg repositories
+
+Provisioning installs a base's packages from the repository in pkg's stock
+configuration, Avalon. To use others as well, for packages Avalon does not
+have yet, a port you fixed, or another builder's packages, name them in the
+`[dev_env]` section:
+
+```toml
+[dev_env]
+pkg_repositories = { local = { url = "file:///path/on/this/host" }, Avalon = { priority = 10 } }
+```
+
+Each entry is a pkg repository, with the keys `pkg.conf` gives one: `url`,
+`priority`, `enabled`, `signature_type` and the rest. An entry without a `url`
+changes a repository pkg already has; one that leaves out `priority` has
+priority 0. Paths in `pubkey` and `fingerprints` are paths inside the base.
+Instead of the inline form you can write one
+`[dev_env.pkg_repositories.local]` section per repository, but only below the
+last key of `[dev_env]`: a key written after such a section belongs to it.
+
+polytropos builds none of these packages. It uses what the repositories hold:
+
+- `file://` names a directory on the host. It is mounted in the base,
+  read-only, while the base is provisioned. It needs a catalogue
+  (`packagesite.pkg`), which `dsynth rebuild-repository` or `pkg repo <dir>`
+  makes; `dsynth build` alone may leave none. An env's own packages are in
+  `envs/<name>/writable/work/dsynth/packages`.
+- Any other url, such as another builder's `https://` one, goes to pkg as
+  written, `${ABI}` included.
+
+pkg's own rules decide which repository a package comes from:
+
+- A package provisioning names comes from the repository with the highest
+  priority that has it. 0 is the lowest, and it is what Avalon has.
+- A dependency that is not installed yet comes from whichever repository has
+  the newest version. Priority only decides between equal versions. Python is
+  one: git needs it, so it is there before provisioning names it.
+- pkg itself is upgraded to the newest version in any repository.
+
+So a repository ranked below Avalon can still provide more than what Avalon
+lacks. The run says how many packages came from each repository you added, and
+the log names them. In an env, `pkg-static query -a '%n-%v %R'` shows it for
+every package.
+
+`create` and `rebase` refuse a `file://` directory that is missing or has no
+catalogue before they change anything. Provisioning stops when pkg cannot read
+one of the repositories, because pkg then installs nothing at all. Packages of
+another ABI in the directory cause that too: a rebase to a new ABI leaves the
+old ones there, so clear them first. The setting applies to every base made on
+the host, so before making a base of another ABI, turn the repository off with
+`enabled = false`.
+
+The repositories are a base input, and so is what each `file://` directory
+holds. To put a fixed port into a base:
+
+1. Build it in an env with dsynth, and run `dsynth rebuild-repository` there.
+2. Name that env's package directory in `pkg_repositories`, with a higher
+   priority than Avalon.
+3. Rebase. The world is the same, but the catalogue changed, so the base is
+   provisioned again.
+
+Everything else provisioning names that is in that directory is used as well.
+To use the fixed package alone, copy it to a directory of its own and run
+`pkg repo` there. While a base is provisioned, nothing should write to a
+`file://` directory it uses, dsynth included: if the catalogue changes
+meanwhile, provisioning stops with an error instead of keeping the base.
+
+A remote repository's updates do not ask for a new base, as Avalon's do not.
+And this does not make provisioning work offline: `make pkg-bootstrap` always
+downloads its `pkg-static`.
+
 ### Building for a new ABI
 
 To build the packages for a new ABI from a dev-env, the env runs on a world of
@@ -337,14 +409,36 @@ the host's own version is chosen. Then:
 pkg_options = ["ABI=dragonfly:6.6:x86:64"]
 ```
 
+The env then builds packages of the new ABI, and those can replace the
+borrowed ones:
+
+1. Build the ports the base is made of, with dsynth, in the env. The base's
+   own package database lists them, with their flavors:
+
+   ```sh
+   pkg-static query -a '%n %o %At %Av' | awk '{ o[$1] = $2 }
+       $3 == "flavor" { f[$1] = "@" $4 }
+       END { for (n in o) print o[n] f[n] }' | sort
+   ```
+
+2. Run `dsynth rebuild-repository`.
+3. Remove the `ABI` option, and name the env's package directory in
+   `pkg_repositories` (above). If Avalon has no set for the new ABI at all,
+   add `Avalon = { enabled = false }`: pkg installs nothing while it cannot
+   read a repository.
+4. Rebase the env.
+
 The dynamic `pkg` cannot load in such an env. It links the world's private
 LibreSSL, and the 6.6 `pkg` wants `libprivate_ssl.so.53` where the 6.7-DEV
 world ships `.so.60`. Nothing else the env installs uses those libraries. So
 everything that runs pkg in an env runs `pkg-static`, which is the same program
 statically linked: provisioning, `bin/dportsv3`'s check of the runtime profile,
 and the agent's `python_runtime` health check. In the env's shell, type
-`pkg-static` where you would type `pkg`. dsynth builds pkg from the ports tree
-for its own use, so it does not need the env's.
+`pkg-static` where you would type `pkg`. dsynth builds its own pkg from the
+ports tree, but it reads the packages it already has with the env's dynamic
+one. In such an env that fails, so a second run builds again what the first one
+built, and `dsynth everything` deletes it. Build in one run, and do not use
+`dsynth everything` there.
 
 The generator virtualenv cache is keyed by what the venv is built from, not by
 the provisioned base:

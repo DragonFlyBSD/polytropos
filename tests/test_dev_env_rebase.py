@@ -357,7 +357,9 @@ def test_same_id_while_rebasing_resumes(world):
 def test_same_world_with_changed_base_inputs_is_provisioned_again(world, capsys):
     world.config.base_inputs = "v2"
     assert world.rebase(asset=OLD) == 0
-    assert "the world is unchanged, but the base inputs changed" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert ("the world is unchanged, but the base inputs changed (packages, runtime profile, "
+            f"pkg options, pkg repositories or helper scripts), so {OLD} is provisioned again") in err
     assert world.load().provisioned_base_id != world.old_id
     assert world.calls["provision"] == [OLD]
 
@@ -777,3 +779,38 @@ def test_cleanup_mounts_refuses_while_an_env_is_rebasing(world, monkeypatch):
     monkeypatch.setattr(cli, "unmount_under", lambda root: unmounted.append(root))
     assert cli.cmd_cleanup_mounts(SimpleNamespace(yes=True)) == 1
     assert unmounted == []
+
+
+# -- dev_env.pkg_repositories (poly-onsj) ------------------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_repository_that_cannot_be_used_refuses_before_anything_changes(world, monkeypatch, dry_run):
+    """The base id reads each file:// repository's catalogue."""
+    def unusable(config, archive):
+        raise UsageError("dev_env.pkg_repositories.local: /gone is not a directory on this host")
+
+    monkeypatch.setattr(rebase, "provisioned_base_id", unusable)
+    before = world.env_json()
+    with pytest.raises(UsageError, match="/gone is not a directory"):
+        world.rebase(dry_run=dry_run)
+    world.assert_untouched(before)
+    assert world.calls["download"] == []
+
+
+def test_a_repository_that_changes_during_the_download_stops_before_provisioning(world, monkeypatch):
+    """Provisioning takes many minutes, and its result would not be the base
+    the rebase set out for."""
+    download = world.ensure_base_archive
+
+    def download_while_dsynth_rebuilds(config, asset):
+        archive = download(config, asset)
+        world.config.base_inputs = "v2"
+        return archive
+
+    monkeypatch.setattr(rebase, "ensure_base_archive", download_while_dsynth_rebuilds)
+    before = world.env_json()
+    with pytest.raises(UsageError, match="dev_env.pkg_repositories changed since this rebase started"):
+        world.rebase()
+    world.assert_untouched(before)
+    assert world.calls["provision"] == []

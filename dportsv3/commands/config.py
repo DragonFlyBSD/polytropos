@@ -152,7 +152,8 @@ def _check(args: Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             problems += 1
 
-    for key in sch.unknown_keys(claimed=settings.dev_env_claimed_paths()):
+    for key in sch.unknown_keys(claimed=settings.dev_env_claimed_paths(),
+                                claimed_tables=settings.dev_env_claimed_tables()):
         print(f"warning: {key} is not a setting anything reads "
               f"(check the spelling)", file=sys.stderr)
         problems += 1

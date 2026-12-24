@@ -16,6 +16,7 @@ from .helpers import helper_signature
 from .locks import CacheLock
 from .log import info, subphase
 from .names import sanitize_name
+from .pkg_repositories import repository_inputs
 from .runtime_profiles import RuntimeProfile
 
 
@@ -264,7 +265,11 @@ def ensure_base_archive(config: DevEnvConfig, asset: str) -> BaseArchive:
 
 
 def provisioned_base_inputs(config: DevEnvConfig, archive: BaseArchive) -> dict:
-    """What a provisioned base is built from; its id is their hash."""
+    """What a provisioned base is built from; its id is their hash.
+
+    Reads the catalogue of each file:// repository in
+    dev_env.pkg_repositories, and raises UsageError when one cannot be used.
+    """
     data = {
         "schema": PROVISION_SCHEMA,
         "asset": archive.asset,
@@ -287,6 +292,8 @@ def provisioned_base_inputs(config: DevEnvConfig, archive: BaseArchive) -> dict:
     # every env's next rebase would provision again for nothing (poly-d7ca).
     if config.pkg_options:
         data["pkg_options"] = config.pkg_options
+    if config.pkg_repositories:
+        data["pkg_repositories"] = repository_inputs(config.pkg_repositories)
     return data
 
 

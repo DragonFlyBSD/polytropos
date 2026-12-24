@@ -782,11 +782,22 @@ def dev_env_claimed_paths() -> set[str]:
     return {s.path for s in _DEV_ENV_SETTINGS}
 
 
+def dev_env_claimed_tables() -> set[str]:
+    """The dev-env settings that own every key beneath them.
+
+    ``dev_env.pkg_repositories`` holds one table per repository, under
+    names the operator chooses, so no declared path can match them
+    (poly-onsj).
+    """
+    return {s.path for s in _DEV_ENV_SETTINGS if s.kind == "table"}
+
+
 def _warn_about_unknown_keys(sch: Schema) -> None:
     """A misspelled key is otherwise perfectly silent — the file parses,
     the setting keeps its default, and nothing says why the edit had no
     effect."""
-    unknown = sch.unknown_keys(claimed=dev_env_claimed_paths())
+    unknown = sch.unknown_keys(claimed=dev_env_claimed_paths(),
+                               claimed_tables=dev_env_claimed_tables())
     if not unknown:
         return
     _LOG.warning(

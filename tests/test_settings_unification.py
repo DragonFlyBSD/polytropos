@@ -406,22 +406,44 @@ def test_config_check_still_fails_on_a_misspelled_dev_env_key(
     assert rc == 1
 
 
-def test_no_dev_env_setting_owns_a_free_form_table() -> None:
-    """Tripwire, not a rule about how to write settings.
+def test_a_dev_env_table_owns_what_is_beneath_it() -> None:
+    """dev_env.pkg_repositories holds a table per repository, under names
+    the operator chooses. No declared path matches those, so reporting
+    them would be poly-bqth again: a correct setting called a typo
+    (poly-onsj)."""
+    s = _polytropos_schema({"dev_env": {
+        "pkg_repositories": {"local": {"url": "file:///p", "priority": 1}},
+        "pkg_repositorys": {"local": {"url": "file:///p"}},
+    }})
 
-    A ``table`` setting owns every key beneath it, and ``unknown_keys``
-    knows that only for the schema the setting belongs to -- a claimed
-    path is matched exactly. So the first table-kind setting in the
-    dev-env table would have its children reported as unknown, which is
-    poly-bqth wearing a different hat.
+    unknown = s.unknown_keys(claimed=settings.dev_env_claimed_paths(),
+                             claimed_tables=settings.dev_env_claimed_tables())
 
-    If this fails: teach ``unknown_keys`` about the other schema's tables.
-    Do not widen the claim back to the section.
-    """
-    tables = [item.path for item in dev_env_config.SETTINGS
-              if item.kind == "table"]
+    assert unknown == ["dev_env.pkg_repositorys", "dev_env.pkg_repositorys.local",
+                       "dev_env.pkg_repositorys.local.url"]
 
-    assert tables == [], tables
+
+def test_the_claimed_tables_are_the_dev_env_table_settings() -> None:
+    declared = {item.path for item in dev_env_config.SETTINGS if item.kind == "table"}
+
+    assert declared == {"dev_env.pkg_repositories"}
+    assert settings.dev_env_claimed_tables() == declared
+
+
+def test_config_check_passes_with_a_dev_env_table_in_the_file(
+    set_setting, capsys, caplog,
+) -> None:
+    """The rc scripts run ``config check`` at service start."""
+    from argparse import Namespace
+
+    set_setting("dev_env.pkg_repositories", {"local": {"url": "file:///p"}})
+    settings.reset()
+
+    rc = config_cmd.cmd_config(Namespace(config_action="check"))
+    err = capsys.readouterr().err
+
+    assert "pkg_repositories" not in err + caplog.text
+    assert rc == 0, err
 
 
 def test_a_missing_file_is_not_an_error() -> None:

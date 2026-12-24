@@ -348,7 +348,8 @@ class Schema:
 
     # --- telling the operator what is wrong ---------------------------
 
-    def unknown_keys(self, *, claimed: set[str] | None = None) -> list[str]:
+    def unknown_keys(self, *, claimed: set[str] | None = None,
+                     claimed_tables: set[str] | None = None) -> list[str]:
         """Dotted paths present in the file that no setting declares.
 
         A misspelled key is otherwise perfectly silent: the file parses,
@@ -366,10 +367,14 @@ class Schema:
         would have fixed that by making a genuine typo under ``dev_env``
         silent again — the exact thing this method exists to catch — so
         the paths are the point, not a convenience.
+
+        ``claimed_tables`` is the exception: the other schema's settings of
+        kind "table". Such a setting owns whatever is beneath it, for its
+        own schema and so for this one too (poly-onsj).
         """
         known = set(self._by_path) | (claimed or set())
         # A setting of kind "table" owns everything beneath it.
-        tables = [s.path for s in self._settings if s.kind == "table"]
+        tables = {s.path for s in self._settings if s.kind == "table"} | (claimed_tables or set())
         out: list[str] = []
         for dotted in _walk(self._data):
             if dotted in known:

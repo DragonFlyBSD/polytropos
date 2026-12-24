@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from .base import BaseArchive, ProvisionedBase, provisioned_base_id
 from .chroot import ChrootRunner, command_exists
@@ -14,7 +15,18 @@ from .helpers import write_helper_scripts
 from .locks import CacheLock
 from .log import info, step_timer, subphase, warn
 from .mounts import mounts_under, unmount_targets, unmount_under
-from .runtime import prepare_root_runtime
+from .pkg_repositories import (
+    CONF_FILE,
+    REPOS_DIR,
+    SETTING as PKG_REPOSITORIES,
+    check_known_to_pkg,
+    host_directories,
+    mount_point,
+    packages_by_repository,
+    repos_conf,
+    repository_inputs,
+)
+from .runtime import mount_null_checked, prepare_root_runtime
 
 
 #: The pkg every provisioning call runs. pkg-static is pkg statically
@@ -55,6 +67,7 @@ class BaseProvisioner:
                     self.extract_archive(archive.path, tmp_root)
                 with step_timer("bootstrap provisioned base"):
                     self.bootstrap(tmp_root)
+                self.check_repositories_unchanged(archive, base_id)
                 self.write_metadata(tmp_dir, archive, base_id)
                 (tmp_dir / "ready").write_text("")
                 tmp_dir.replace(base_dir)
@@ -79,6 +92,17 @@ class BaseProvisioner:
                 raise
             return ProvisionedBase(base_id, root, metadata_path)
 
+    def check_repositories_unchanged(self, archive: BaseArchive, base_id: str) -> None:
+        """Refuse a base whose id no longer says what it was built from.
+
+        A file:// repository can be the directory a running dsynth writes
+        to, and provisioning takes minutes.
+        """
+        if self.config.pkg_repositories and provisioned_base_id(self.config, archive) != base_id:
+            raise ProvisionError(
+                f"a repository in {PKG_REPOSITORIES} changed while the base was provisioned "
+                "from it; wait until nothing writes to it and run this again")
+
     def is_ready(self, root: Path, ready: Path) -> bool:
         return ready.exists() and root.is_dir() and self.validate_tools(root)
 
@@ -91,6 +115,7 @@ class BaseProvisioner:
         mounted_targets: list[Path] = []
         try:
             mounted_targets = prepare_root_runtime(self.config, root)
+            mounted_targets += self.add_pkg_repositories(root)
             self.bootstrap_pkg(root)
             self.install_bootstrap_packages(root)
             self.install_required_packages(root)
@@ -100,6 +125,7 @@ class BaseProvisioner:
             self.install_optional_packages(root)
             write_helper_scripts(root)
             self.prepare_mountpoints(root)
+            self.report_pkg_repositories(root)
             # In-chroot pkg clean needs the bind mounts live (it shells
             # out to `pkg`, which expects /dev, /proc, etc.).
             self.run_pkg_clean(root)
@@ -126,19 +152,50 @@ class BaseProvisioner:
         self.wipe_cache_dirs(root)
         self.prepare_mountpoints(root)
 
-    def run_pkg(self, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-        """Run pkg-static in the chroot with dev_env.pkg_options in front of
-        the subcommand. Every pkg call that builds a base comes through here."""
-        options = [word for option in self.config.pkg_options for word in ("-o", option)]
+    def add_pkg_repositories(self, root: Path) -> list[Path]:
+        """Make dev_env.pkg_repositories visible in the root; the mounts made.
+
+        Nothing here is undone here: bootstrap unmounts everything under the
+        root, and wipe_cache_dirs then empties /var/tmp.
+        """
+        repositories = self.config.pkg_repositories
+        if not repositories:
+            return []
+        mounted: list[Path] = []
+        for number, directory in enumerate(host_directories(repositories).values()):
+            target = root / mount_point(number)
+            if mount_null_checked(directory, target, read_only=True):
+                mounted.append(target)
+        conf = root / CONF_FILE
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text(repos_conf(repositories))
+        # Names only: a url can carry a password.
+        info(f"every pkg call reads {PKG_REPOSITORIES}: {', '.join(repositories)}")
+        return mounted
+
+    def pkg_settings(self) -> list[str]:
+        """KEY=VALUE options for everything that runs pkg on a base."""
+        return [*self.config.pkg_options, *([REPOS_DIR] if self.config.pkg_repositories else [])]
+
+    def run_pkg(
+        self, root: Path, *args: str, capture_output: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run pkg-static in the chroot with pkg_settings in front of the
+        subcommand. Every pkg call that builds a base comes through here."""
+        options = [word for option in self.pkg_settings() for word in ("-o", option)]
         return ChrootRunner(root).run(
             [PKG, *options, *args],
             env={"ASSUME_ALWAYS_YES": "yes"},
+            capture_output=capture_output,
         )
 
     def bootstrap_pkg(self, root: Path) -> None:
         runner = ChrootRunner(root)
         options = self.config.pkg_options
+        repositories = self.config.pkg_repositories
         in_use = f"; dev_env.pkg_options in use: {' '.join(options)}" if options else ""
+        if repositories:
+            in_use += f"; {PKG_REPOSITORIES} in use: {', '.join(repositories)}"
         if options:
             info("every pkg call gets dev_env.pkg_options: "
                  + " ".join(f"-o {option}" for option in options))
@@ -150,11 +207,14 @@ class BaseProvisioner:
             # fetches a bootstrap pkg-static and runs it, and -o cannot be
             # added there; pkg reads its options from the environment too,
             # as that Makefile's own ABIVERS does (poly-d7ca).
-            environment = {key: value for key, _, value in (o.partition("=") for o in options)}
+            environment = {key: value for key, _, value
+                           in (setting.partition("=") for setting in self.pkg_settings())}
             result = runner.run_shell("cd /usr && make pkg-bootstrap >/dev/null", env=environment)
             if result.returncode != 0:
                 raise ProvisionError("failed to bootstrap pkg inside the chroot" + in_use
                                      + self.new_abi_hint())
+        if repositories:
+            self.check_pkg_repositories(root)
         subphase("refreshing pkg repository")
         # Fails on DragonFly, which has no pkg(7) for pkg to hand -f to:
         # "pkg(7) bootstrapper not found at /usr/sbin/pkg" in every recent
@@ -162,10 +222,45 @@ class BaseProvisioner:
         # and is not now; a warning would fire on every base (poly-d7ca).
         self.run_pkg(root, "bootstrap", "-yf")
         result = self.run_pkg(root, "update", "-f")
+        if result.returncode != 0 and repositories:
+            # One repository pkg cannot read fails every install after it,
+            # whichever repository has the package (measured, pkg 2.9.2).
+            raise ProvisionError(
+                f"pkg update -f failed (exit {result.returncode}){in_use}. pkg installs nothing "
+                "while it cannot read one of its repositories; its output, just before this, "
+                "names the one. Packages of another ABI in a repository also cause it. Fix the "
+                "repository, or turn it off with enabled = false")
         if result.returncode != 0:
             # Not fatal, as before: the required installs that follow stop
             # provisioning when pkg cannot work. This says where it broke.
             warn(f"pkg update -f failed (exit {result.returncode}){in_use}")
+
+    def check_pkg_repositories(self, root: Path) -> None:
+        result = self.run_pkg(root, "-vv", capture_output=True)
+        if result.returncode != 0:
+            raise ProvisionError(
+                f"pkg -vv failed (exit {result.returncode}) with {PKG_REPOSITORIES} set: "
+                f"{result.stderr.strip()[:200]}")
+        check_known_to_pkg(self.config.pkg_repositories, result.stdout)
+
+    def report_pkg_repositories(self, root: Path) -> None:
+        """Say which packages came from the repositories the setting defines.
+
+        pkg takes a dependency from whichever repository has the newest
+        version, so this can be more than the priorities suggest.
+        """
+        if not self.config.pkg_repositories:
+            return
+        result = self.run_pkg(root, "query", "-a", "%n-%v %R", capture_output=True)
+        if result.returncode != 0:
+            warn(f"cannot tell which packages came from {PKG_REPOSITORIES}: "
+                 f"pkg query failed (exit {result.returncode})")
+            return
+        for name, packages in packages_by_repository(
+                self.config.pkg_repositories, result.stdout).items():
+            subphase(f"{len(packages)} package(s) came from {name}")
+            if packages:
+                info(f"from {name}: {' '.join(packages)}")
 
     def new_abi_hint(self) -> str:
         """Where to go when make pkg-bootstrap fails, unless ABI is set.
@@ -179,6 +274,7 @@ class BaseProvisioner:
             return ""
         return ("; if the repository has no packages for this world's ABI yet "
                 "(a new dev version), set ABI in dev_env.pkg_options to one it has, "
+                f"add a repository that has them with {PKG_REPOSITORIES}, "
                 "or choose another world with dev_env.world or --asset (see "
                 "\"Building for a new ABI\" in docs/dev-chroot-environment.md)")
 
@@ -333,7 +429,7 @@ class BaseProvisioner:
                     shutil.rmtree(child)
 
     def write_metadata(self, base_dir: Path, archive: BaseArchive, base_id: str) -> None:
-        metadata = {
+        metadata: dict[str, Any] = {
             "schema": 1,
             "id": base_id,
             "archive": {"asset": archive.asset, "path": str(archive.path), "sha256": archive.sha256},
@@ -351,4 +447,6 @@ class BaseProvisioner:
             "optional_packages": self.config.tool_pkgs_optional,
             "pkg_options": self.config.pkg_options,
         }
+        if self.config.pkg_repositories:
+            metadata["pkg_repositories"] = repository_inputs(self.config.pkg_repositories)
         (base_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")

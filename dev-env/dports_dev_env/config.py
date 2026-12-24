@@ -4,10 +4,12 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import confschema
 from .confschema import Schema, Setting
 from .errors import ConfigError
+from .pkg_repositories import parse_repositories
 from .runtime_profiles import RuntimeProfile, load_runtime_profile
 
 
@@ -36,6 +38,7 @@ class DevEnvConfig:
     tool_pkgs_optional: list[str]
     python_commands: list[str]
     pkg_options: list[str]
+    pkg_repositories: dict[str, dict[str, Any]]
     runtime_profile: RuntimeProfile
     dsynth_builders: int
     dsynth_jobs: int
@@ -121,6 +124,17 @@ SETTINGS: list[Setting] = [
             "world archive and the package repository disagree, e.g.\n"
             "[\"ABI=dragonfly:6.6:x86:64\"]. A change provisions a new base. pkg\n"
             "run later inside an env does not get them (poly-d7ca)."),
+    Setting("dev_env.pkg_repositories", "table", {},
+            "More pkg repositories for provisioning, by name, each with the\n"
+            "keys pkg gives a repository (url, priority, enabled, ...), e.g.\n"
+            "{ local = { url = \"file:///path/on/this/host\" }, Avalon = { priority = 10 } }\n"
+            "\n"
+            "An entry without a url changes a repository pkg already has. A\n"
+            "file:// directory needs a catalogue (dsynth rebuild-repository, or\n"
+            "pkg repo). pkg's own rules choose between repositories: a package\n"
+            "provisioning names comes from the highest priority, a dependency\n"
+            "from whichever has the newest version. Applies to every base made\n"
+            "on this host. A change provisions a new base (poly-onsj)."),
     Setting("dev_env.dsynth_builders", "int", 2,
             "Parallel dsynth builders. Must be positive."),
     Setting("dev_env.dsynth_jobs", "int", 2,
@@ -201,6 +215,7 @@ def load_config() -> DevEnvConfig:
         return Path(configured) if configured is not None else fallback
 
     bootstrap = list(value("bootstrap_pkgs"))
+    pkg_options = _pkg_options(list(value("pkg_options")))
     return DevEnvConfig(
         cache_root=cache_root,
         bases_dir=bases_dir,
@@ -227,7 +242,8 @@ def load_config() -> DevEnvConfig:
         python_pkgs=list(value("python_pkgs")),
         tool_pkgs_optional=list(value("tool_pkgs_optional")),
         python_commands=list(value("python_commands")),
-        pkg_options=_pkg_options(list(value("pkg_options"))),
+        pkg_options=pkg_options,
+        pkg_repositories=parse_repositories(value("pkg_repositories"), pkg_options),
         runtime_profile=load_runtime_profile(),
         dsynth_builders=_positive("dev_env.dsynth_builders",
                                   value("dsynth_builders")),

@@ -30,6 +30,7 @@ from .layout import (
 from .locks import CacheLock
 from .log import info, phase, step_timer, subphase, warn
 from .names import default_env_name, target_to_branch
+from .pkg_repositories import catalogue_digests
 from .provision import BaseProvisioner
 from .repos import RepoCache
 from .runtime import mount_env_root, prepare_root_runtime
@@ -87,6 +88,9 @@ class EnvironmentBuilder:
     def create(self) -> CreateResult:
         self.validate()
         ensure_cache_dirs(self.config)
+        # Raises for a repository directory provisioning could not use, which
+        # found later would leave a failed env behind.
+        catalogue_digests(self.config.pkg_repositories)
         self.resolve_freebsd_ref()
         self.resolve_world()
         with CacheLock(self.config.locks_dir, f"env-{self.env_name}"):
