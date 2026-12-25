@@ -358,8 +358,10 @@ pkg's own rules decide which repository a package comes from:
 - A package provisioning names comes from the repository with the highest
   priority that has it. 0 is the lowest, and it is what Avalon has.
 - A dependency that is not installed yet comes from whichever repository has
-  the newest version. Priority only decides between equal versions. Python is
-  one: git needs it, so it is there before provisioning names it.
+  the newest version. Between equal versions the priority usually decides, but
+  not always: pkg can also take the one from a repository ranked lower. Python
+  is such a dependency: git needs it, so it is there before provisioning names
+  it.
 - pkg itself is upgraded to the newest version in any repository.
 
 So a repository ranked below Avalon can still provide more than what Avalon
@@ -434,11 +436,16 @@ world ships `.so.60`. Nothing else the env installs uses those libraries. So
 everything that runs pkg in an env runs `pkg-static`, which is the same program
 statically linked: provisioning, `bin/dportsv3`'s check of the runtime profile,
 and the agent's `python_runtime` health check. In the env's shell, type
-`pkg-static` where you would type `pkg`. dsynth builds its own pkg from the
-ports tree, but it reads the packages it already has with the env's dynamic
-one. In such an env that fails, so a second run builds again what the first one
-built, and `dsynth everything` deletes it. Build in one run, and do not use
-`dsynth everything` there.
+`pkg-static` where you would type `pkg`, except to make a catalogue:
+`pkg-static repo <dir>` fails, because zstd, the default compression, is not
+built into it. Use `dsynth rebuild-repository`, or
+`pkg-static repo -m <file> <dir>` with a meta file that sets
+`packing_format = "txz"`.
+
+dsynth builds its own pkg from the ports tree, but it reads the packages it
+already has with the env's dynamic one. In such an env that fails, so a second
+run builds again what the first one built, and `dsynth everything` deletes it.
+Build in one run, and do not use `dsynth everything` there.
 
 The generator virtualenv cache is keyed by what the venv is built from, not by
 the provisioned base:
