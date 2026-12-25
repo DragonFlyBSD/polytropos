@@ -274,7 +274,13 @@ no packages in it and the catalogue goes stale.
 env or a job holds it. Snapshot and publish also refuse a set whose catalogue
 pkg could not use: `packagesite.pkg` is missing, or a failed `pkg repo` left
 `packagesite.yaml` or `data` behind. `dsynth rebuild-repository` makes a new
-one.
+one, but only after dsynth has built something in the env: it runs the pkg of
+its own Template. Before that it prints "Rebuild failed", and still exits 0;
+use `pkg repo /work/dsynth/packages` in the env instead.
+
+A shell that is inside `packages/` during a restore stays in the old
+directory, now `gens/<keep>`. Leave the directory and enter it again before
+writing anything there.
 
 To remove a generation, delete its directory: `rm -rf gens/<name>`. If it is
 the one being served, publish another first. A generation also works as a
