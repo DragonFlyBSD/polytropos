@@ -184,6 +184,9 @@ sudo bin/dportsv3 dev-env destroy 2026Q2-editors_vim
 sudo bin/dportsv3 dev-env destroy --yes 2026Q2-editors_vim
 ```
 
+The env's [package generations](#package-generations) go with it. `destroy`
+lists them first, and with `--yes` it refuses while one of them is served.
+
 ## Rebase
 
 An env keeps the DragonFly world it was created on. `rebase` moves it to
@@ -200,7 +203,8 @@ stays: the checkouts, dsynth's packages, logs and ccache, `/root`, `/tmp`,
 `/construction` and the hooks in `/etc/dsynth`. The generator venv is
 replaced, because it links the base's Python. dsynth rebuilds its Template
 by itself when the world changes. Packages built on the old world stay in
-`writable/work/dsynth/packages`; clear them yourself after a big jump.
+`writable/work/dsynth/packages`; clear them yourself after a big jump. To be
+able to go back to them, keep a [generation](#package-generations) first.
 
 The env has to be unmounted in between, so `rebase` refuses, changing
 nothing, while anything holds it:
@@ -234,6 +238,49 @@ and only while the old archive is still in `bases/archives` or on Avalon,
 which keeps about two months of worlds. When the old base was provisioned
 with another runtime profile than the default, the end of the rebase says
 so: set `DPORTS_DEV_RUNTIME_PROFILE` to that profile to reuse the base.
+
+## Package Generations
+
+dsynth builds into one directory, and a bad build replaces what was there. To
+keep a set of packages, go back to one, or serve one while the next is being
+built:
+
+```bash
+sudo bin/dportsv3 dev-env packages-snapshot 2026Q4 good       # keep the packages as "good"
+sudo bin/dportsv3 dev-env packages-publish 2026Q4 good        # serve that copy
+sudo bin/dportsv3 dev-env packages-restore 2026Q4 good broken # back to "good"; keep the current ones as "broken"
+sudo bin/dportsv3 dev-env packages-list 2026Q4
+```
+
+A name left out is the date and time. `--dry-run` makes every check, says what
+would be done and changes nothing.
+
+Everything is in the env's `writable/work/dsynth/`:
+
+- `packages/`: where dsynth builds
+- `gens/<name>/`: a generation, a frozen copy. The packages are hard links, so
+  a copy takes little space until the two differ, and building in `packages/`
+  does not change it. Only the catalogue files are real copies.
+- `gens/served`: a link to the generation chosen with `packages-publish`
+
+Point a web server at `gens/served`, once, and never at `packages/`, which
+changes during a build. `packages-publish` moves the link in one step, so a
+client sees the old set or the new one. The server's user has to be able to
+read it: the default cache root is below `/root`, which others usually cannot
+enter. Leave `packages/` a real directory. When it is a link, `pkg repo` finds
+no packages in it and the catalogue goes stale.
+
+`packages-snapshot` and `packages-restore` refuse while a dsynth runs in the
+env or a job holds it. Snapshot and publish also refuse a set whose catalogue
+pkg could not use: `packagesite.pkg` is missing, or a failed `pkg repo` left
+`packagesite.yaml` or `data` behind. `dsynth rebuild-repository` makes a new
+one.
+
+To remove a generation, delete its directory: `rm -rf gens/<name>`. If it is
+the one being served, publish another first. A generation also works as a
+`file://` repository for provisioning (see
+[pkg repositories](#pkg-repositories)), and unlike `packages/` it does not
+change meanwhile.
 
 ## List
 

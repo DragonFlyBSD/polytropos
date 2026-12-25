@@ -246,6 +246,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override source dir for staleness comparison",
     )
 
+    # ----- packages: frozen generations of what dsynth built in an env -----
+    ps = subparsers.add_parser(
+        "packages-snapshot",
+        help="Keep a frozen, hard-linked copy of the env's dsynth packages",
+    )
+    ps.add_argument("name", help="Environment name")
+    ps.add_argument("generation", nargs="?", help="Name for the copy (default: the date and time)")
+
+    pr = subparsers.add_parser(
+        "packages-restore",
+        help="Make the env's packages a copy of one generation, keeping the current ones",
+    )
+    pr.add_argument("name", help="Environment name")
+    pr.add_argument("generation", help="Generation to bring back")
+    pr.add_argument("keep", nargs="?",
+                    help="Name to keep the current packages under (default: the date and time)")
+
+    pp = subparsers.add_parser(
+        "packages-publish",
+        help="Point the env's gens/served link, for a web server, at one generation",
+    )
+    pp.add_argument("name", help="Environment name")
+    pp.add_argument("generation", help="Generation to serve")
+
+    for command in (ps, pr, pp):
+        command.add_argument("--dry-run", action="store_true",
+                             help="Make every check, say what would be done, and change nothing")
+
+    pl = subparsers.add_parser(
+        "packages-list",
+        help="List the env's package generations, which one is served, and whether each has a "
+             "usable catalogue",
+    )
+    pl.add_argument("name", help="Environment name")
+
     # NOTE: `health` used to live here. The probe's code is in the generator
     # (dportsv3.agent.health, which needs dportsv3.agent.worker), so hosting
     # its CLI here meant this package importing the generator back — a cycle,
@@ -862,6 +897,18 @@ def cmd_destroy(args: argparse.Namespace) -> int:
     except DevEnvError:
         warn(f"environment {args.name} has no valid env.json; cleaning partial environment")
 
+    from .packages import PackageDirs
+    dirs = PackageDirs.of(store.writable_dir(args.name))
+    generations = dirs.generations()
+    served = dirs.served()
+    if generations:
+        names = ", ".join(f"{name} (served)" if name == served else name for name in generations)
+        to_user(f"{env_name} holds package generations, which go with it: {names}")
+    if args.yes and served in generations:
+        raise UsageError(
+            f"generation {served} is being served; remove {dirs.served_link} first, "
+            "or run destroy without --yes")
+
     if not args.yes:
         answer = input(f"Destroy environment {env_name}? [y/N] ")
         if answer.strip().lower() not in {"y", "yes"}:
@@ -998,6 +1045,23 @@ def cmd_hooks_status(args: argparse.Namespace) -> int:
     return _impl(args, _hooks_resolve_state(args))
 
 
+def cmd_packages(args: argparse.Namespace) -> int:
+    require_root()
+    config = load_config()
+    validate_cache_root(config.cache_root)
+    store = EnvironmentStore(config)
+    from . import packages
+    if args.action == "packages-list":
+        packages.list_generations(store, args.name)
+    elif args.action == "packages-snapshot":
+        packages.snapshot(config, store, args.name, args.generation, dry_run=args.dry_run)
+    elif args.action == "packages-restore":
+        packages.restore(config, store, args.name, args.generation, args.keep, dry_run=args.dry_run)
+    else:
+        packages.publish(config, store, args.name, args.generation, dry_run=args.dry_run)
+    return 0
+
+
 def dispatch(args: argparse.Namespace) -> int:
     if args.action is None:
         build_parser().print_help()
@@ -1019,6 +1083,10 @@ def dispatch(args: argparse.Namespace) -> int:
         "hooks-install": cmd_hooks_install,
         "hooks-uninstall": cmd_hooks_uninstall,
         "hooks-status": cmd_hooks_status,
+        "packages-snapshot": cmd_packages,
+        "packages-restore": cmd_packages,
+        "packages-publish": cmd_packages,
+        "packages-list": cmd_packages,
     }
     return commands[args.action](args)
 

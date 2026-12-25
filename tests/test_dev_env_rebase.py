@@ -267,6 +267,7 @@ def test_rebase_moves_the_env_to_the_latest_world(world, capsys):
     # The old base stays for other envs and for going back.
     assert (world.config.provisioned_bases_dir / world.old_id / "ready").exists()
     err = capsys.readouterr().err
+    assert "`packages-snapshot e`" in err and "`packages-restore`" in err
     assert f"{OLD} -> {NEW}" in err
     assert f"rebase e --asset {OLD}" in err
 

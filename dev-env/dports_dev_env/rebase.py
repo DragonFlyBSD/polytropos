@@ -207,7 +207,11 @@ def _rebase(
         return 0
     to_user(f"==> {name}: {current_asset} -> {target.asset}")
     to_user(f"    base {old_id} -> {target.base_id}")
-    to_user("    packages built on the old world stay in writable/work/dsynth/packages; clear them after a big jump")
+    to_user(
+        "    packages built on the old world stay in writable/work/dsynth/packages; clear them "
+        f"after a big jump (`packages-snapshot {name}` first keeps a copy that "
+        "`packages-restore` can bring back)"
+    )
     if current_asset == "unknown":
         return 0
     old_profile = provisioned_runtime_profile(config, old_id)
@@ -277,6 +281,25 @@ def mounts_at_or_below(mounts: list[Mount], root: Path) -> list[Mount]:
     return [mount for mount in mounts if mount.target == root or is_relative_to(mount.target, root)]
 
 
+def job_findings(state: EnvironmentState) -> list[str]:
+    """Why a job may hold the env; empty when none does.
+
+    A job points the ports tree at its worktree for its whole life, and
+    between commands no process of it need be inside the env.
+    """
+    link = state.writable_dir / PORTS_RELATIVE
+    if link.is_symlink():
+        link_target = os.readlink(link)
+        if link_target != PORTS_LINK_IDLE_TARGET:
+            return [
+                f"/{PORTS_RELATIVE} points at {link_target}, not {PORTS_LINK_IDLE_TARGET}: "
+                "a job holds the env, or a dead one left its link"
+            ]
+    elif not link.exists():
+        return [f"/{PORTS_RELATIVE} is missing: a job may be swapping it"]
+    return []
+
+
 def busy_findings(state: EnvironmentState, env_dir: Path, *, unmounting: bool = True) -> list[str]:
     """Why the env cannot be unmounted now; empty when nothing holds it.
 
@@ -284,21 +307,8 @@ def busy_findings(state: EnvironmentState, env_dir: Path, *, unmounting: bool = 
     mount the dev-env did not make is in the way of an unmount, not of a
     change to the env's trees (update moving freebsd-ports).
     """
-    findings: list[str] = []
+    findings = job_findings(state)
     root = state.root_dir.resolve(strict=False)
-
-    # A job points the ports tree at its worktree for its whole life, and
-    # between commands no process of it need be inside the env.
-    link = state.writable_dir / PORTS_RELATIVE
-    if link.is_symlink():
-        link_target = os.readlink(link)
-        if link_target != PORTS_LINK_IDLE_TARGET:
-            findings.append(
-                f"/{PORTS_RELATIVE} points at {link_target}, not {PORTS_LINK_IDLE_TARGET}: "
-                "a job holds the env, or a dead one left its link"
-            )
-    elif not link.exists():
-        findings.append(f"/{PORTS_RELATIVE} is missing: a job may be swapping it")
 
     build = root / DSYNTH_BUILD_RELATIVE
     own = env_mount_targets(root)

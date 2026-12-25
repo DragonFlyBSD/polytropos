@@ -6,9 +6,12 @@ from .config import DevEnvConfig
 from .names import sanitize_name
 from .state import EnvironmentState
 
-#: Where dsynth keeps the packages it builds, inside the chroot: the
-#: ``Directory_repository`` written below.
-DSYNTH_REPO_DIR = "/work/dsynth/packages/All"
+#: Where dsynth keeps the packages it builds and their catalogue, inside the
+#: chroot: the ``Directory_packages`` written below.
+DSYNTH_PACKAGES_DIR = "/work/dsynth/packages"
+
+#: The packages themselves: the ``Directory_repository`` written below.
+DSYNTH_REPO_DIR = f"{DSYNTH_PACKAGES_DIR}/All"
 
 #: Removes a port's packages from the repository. ``$1`` is the repository,
 #: the rest are origins; each file removed is printed as
@@ -102,7 +105,7 @@ profile_selected= {profile_name}
 
 [{profile_name}]
 Operating_system= DragonFly
-Directory_packages= /work/dsynth/packages
+Directory_packages= {DSYNTH_PACKAGES_DIR}
 Directory_repository= {DSYNTH_REPO_DIR}
 Directory_portsdir= /work/artifacts/compose/{state.target}
 Directory_options= /work/dsynth/options
