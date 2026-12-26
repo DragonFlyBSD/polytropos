@@ -156,10 +156,17 @@ def build_parser() -> argparse.ArgumentParser:
     rebase_.add_argument("name", help="Environment name")
 
     path_ = subparsers.add_parser("path", help="Print one environment's host-side path")
-    path_.add_argument(
+    which = path_.add_mutually_exclusive_group()
+    which.add_argument(
         "--writable",
         action="store_true",
         help="Print env_dir/writable (the agent's edit overlay) instead of env_dir",
+    )
+    which.add_argument(
+        "--packages",
+        action="store_true",
+        help="Print the directory of the packages dsynth builds, which can be outside "
+             "env_dir (dev_env.packages_dir)",
     )
     path_.add_argument("name", help="Environment name")
 
@@ -375,7 +382,11 @@ def cmd_path(args: argparse.Namespace) -> int:
     store = EnvironmentStore(config)
     if not store.env_dir(args.name).is_dir():
         raise UsageError(f"environment not found: {args.name}")
-    target = store.writable_dir(args.name) if args.writable else store.env_dir(args.name)
+    if args.packages:
+        from .dsynth import host_packages_dir
+        target = host_packages_dir(store.load(args.name))
+    else:
+        target = store.writable_dir(args.name) if args.writable else store.env_dir(args.name)
     print(str(target))
     return 0
 
@@ -890,6 +901,7 @@ def cmd_destroy(args: argparse.Namespace) -> int:
         raise UsageError(f"environment not found: {args.name}")
 
     env_name = args.name
+    state = None
 
     try:
         state = store.load(args.name)
@@ -897,8 +909,14 @@ def cmd_destroy(args: argparse.Namespace) -> int:
     except DevEnvError:
         warn(f"environment {args.name} has no valid env.json; cleaning partial environment")
 
+    from .dsynth import PACKAGES_RELATIVE
     from .packages import PackageDirs
-    dirs = PackageDirs.of(store.writable_dir(args.name))
+    if state is not None and state.packages_dir is not None:
+        to_user(
+            f"{env_name} keeps its packages and generations outside the env, and they stay: "
+            f"{state.packages_dir}")
+    # Only what is inside the env goes with it.
+    dirs = PackageDirs(store.writable_dir(args.name) / PACKAGES_RELATIVE)
     generations = dirs.generations()
     served = dirs.served()
     if generations:

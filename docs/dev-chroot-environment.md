@@ -185,7 +185,9 @@ sudo bin/dportsv3 dev-env destroy --yes 2026Q2-editors_vim
 ```
 
 The env's [package generations](#package-generations) go with it. `destroy`
-lists them first, and with `--yes` it refuses while one of them is served.
+lists them first, and with `--yes` it refuses while one of them is served. An
+env with its packages [in another directory](#packages-in-another-directory)
+is different: they stay, generations included.
 
 ## Rebase
 
@@ -202,9 +204,10 @@ Only the read-only base under `root/` changes. Everything in `writable/`
 stays: the checkouts, dsynth's packages, logs and ccache, `/root`, `/tmp`,
 `/construction` and the hooks in `/etc/dsynth`. The generator venv is
 replaced, because it links the base's Python. dsynth rebuilds its Template
-by itself when the world changes. Packages built on the old world stay in
-`writable/work/dsynth/packages`; clear them yourself after a big jump. To be
-able to go back to them, keep a [generation](#package-generations) first.
+by itself when the world changes. Packages built on the old world stay where
+they are (`dev-env path <env> --packages`); clear them yourself after a big
+jump. To be able to go back to them, keep a
+[generation](#package-generations) first.
 
 The env has to be unmounted in between, so `rebase` refuses, changing
 nothing, while anything holds it:
@@ -255,7 +258,8 @@ sudo bin/dportsv3 dev-env packages-list 2026Q4
 A name left out is the date and time. `--dry-run` makes every check, says what
 would be done and changes nothing.
 
-Everything is in the env's `writable/work/dsynth/`:
+Everything is in the env's `writable/work/dsynth/`, or in its
+[own directory](#packages-in-another-directory) elsewhere:
 
 - `packages/`: where dsynth builds
 - `gens/<name>/`: a generation, a frozen copy. The packages are hard links, so
@@ -271,7 +275,9 @@ enter. Leave `packages/` a real directory. When it is a link, `pkg repo` finds
 no packages in it and the catalogue goes stale.
 
 `packages-snapshot` and `packages-restore` refuse while a dsynth runs in the
-env or a job holds it. Snapshot and publish also refuse a set whose catalogue
+env or a job holds it. A restore also refuses while the packages are mounted
+anywhere else, as a crashed dsynth leaves them in its slots: `dsynth cleanup`
+in the env unmounts those. Snapshot and publish also refuse a set whose catalogue
 pkg could not use: `packagesite.pkg` is missing, or a failed `pkg repo` left
 `packagesite.yaml` or `data` behind. `dsynth rebuild-repository` makes a new
 one, but only after dsynth has built something in the env: it runs the pkg of
@@ -280,13 +286,45 @@ use `pkg repo /work/dsynth/packages` in the env instead.
 
 A shell that is inside `packages/` during a restore stays in the old
 directory, now `gens/<keep>`. Leave the directory and enter it again before
-writing anything there.
+writing anything there. With the packages
+[in another directory](#packages-in-another-directory), the restore refuses
+instead and names the process.
 
 To remove a generation, delete its directory: `rm -rf gens/<name>`. If it is
 the one being served, publish another first. A generation also works as a
 `file://` repository for provisioning (see
 [pkg repositories](#pkg-repositories)), and unlike `packages/` it does not
 change meanwhile.
+
+## Packages In Another Directory
+
+By default an env's packages are inside the env. To keep them somewhere else
+on the host, on another disk or where a web server can read them, set this in
+`polytropos.toml` before `create`:
+
+```toml
+[dev_env]
+packages_dir = "/bigdisk/packages"
+```
+
+An env created with it has its packages in `/bigdisk/packages/<env>/packages`
+and its [generations](#package-generations) in `/bigdisk/packages/<env>/gens`.
+Inside the env nothing changes: the packages are mounted at
+`/work/dsynth/packages`. Logs, options, build files and ccache stay in the
+env. `dev-env path <env> --packages` prints the directory, wherever it is.
+
+- The directory has to be absolute, and outside `envs_dir`.
+- An env keeps the directory it was created with (`packages_dir` in its
+  `env.json`). Changing the setting changes only envs created afterwards, and
+  an env created without it keeps its packages inside.
+- `destroy` leaves `<packages_dir>/<env>` alone and prints where it is. An
+  env created later with the same name uses the packages it finds there, and
+  says so. Remove the directory yourself when you no longer want them.
+- When the directory is missing, for example because its disk is not mounted,
+  every command that enters the env refuses, and so does `rebase`. An empty
+  one in its place would make dsynth build everything again.
+- `packages-restore` has to unmount the packages for a moment, so it refuses
+  while a process is inside `/work/dsynth/packages`.
 
 ## List
 
@@ -322,6 +360,9 @@ By default the helper stores state under `~/.cache/dports-dev/`:
 - `envs/<name>/root/`: chroot mount point for the read-only provisioned base
 - `envs/<name>/writable/`: per-env writable trees mounted over `/work`,
   `/root`, `/tmp`, `/var/tmp`, `/etc/dsynth`, and `/construction`
+
+`dev_env.packages_dir` puts the packages of new envs
+[outside](#packages-in-another-directory) `envs/`.
 
 The provisioned base cache is keyed by the Avalon world asset, the configured
 tool package lists, the pkg options and pkg repositories when any are set, and
@@ -401,8 +442,8 @@ polytropos builds none of these packages. It uses what the repositories hold:
 - `file://` names a directory on the host. It is mounted in the base,
   read-only, while the base is provisioned. It needs a catalogue
   (`packagesite.pkg`), which `dsynth rebuild-repository` or `pkg repo <dir>`
-  makes; `dsynth build` alone may leave none. An env's own packages are in
-  `envs/<name>/writable/work/dsynth/packages`.
+  makes; `dsynth build` alone may leave none. `dev-env path <env> --packages`
+  prints the directory of an env's own packages.
 - Any other url, such as another builder's `https://` one, goes to pkg as
   written, `${ABI}` included.
 

@@ -38,8 +38,8 @@ def env(tmp_path, monkeypatch):
         (port / rel).parent.mkdir(parents=True, exist_ok=True)
         (port / rel).write_text(PATCH)
     (port / "overlay.dops").write_text(SHARED)
-    monkeypatch.setattr(worker, "env_paths", lambda e: SimpleNamespace(
-        deltaports=deltaports, writable=tmp_path / "writable"))
+    monkeypatch.setattr(worker, "env_paths", lambda e: worker.EnvPaths(
+        env_dir=tmp_path, writable=tmp_path / "writable", packages=tmp_path / "packages"))
     state = SimpleNamespace(committed="disk", head=SHARED, extra=set())
     started = {f"ports/devel/thing/{p.relative_to(port)}"
                for p in port.rglob("*") if p.is_file()}

@@ -568,6 +568,47 @@ def test_env_mount_targets_are_what_the_dev_env_mounts(tmp_path, monkeypatch):
     runtime.prepare_root_runtime(config, env_dir / "root")
     assert {t.resolve() for t in targets} == runtime.env_mount_targets(env_dir / "root")
 
+    # And with its packages in a directory of its own (poly-pc97).
+    monkeypatch.setattr(runtime, "same_directory", lambda a, b: True)
+    own = tmp_path / "disk2" / "e"
+    (own / "packages").mkdir(parents=True)
+    runtime.mount_env_packages(SimpleNamespace(name="e", packages_dir=own, root_dir=env_dir / "root"))
+    assert {t.resolve() for t in targets} == runtime.env_mount_targets(env_dir / "root", own)
+
+
+def own_packages(world, tmp_path) -> Path:
+    """The env keeps its packages under dev_env.packages_dir, mounted."""
+    own = tmp_path / "disk2" / "e"
+    (own / "packages").mkdir(parents=True)
+    world.set_state(packages_dir=own)
+    world.table.append(Mount(str(own / "packages"), world.root.resolve() / "work/dsynth/packages"))
+    return own
+
+
+def test_an_envs_own_packages_mount_does_not_stop_a_rebase(world, tmp_path, capsys):
+    own = own_packages(world, tmp_path)
+    assert world.rebase() == 0
+    assert world.load().packages_dir == own
+    assert f"stay in {own}/packages; clear them" in capsys.readouterr().err
+
+
+def test_the_same_mount_made_by_hand_does(world, tmp_path):
+    own_packages(world, tmp_path)
+    world.set_state(packages_dir=None)
+    [finding] = rebase.busy_findings(world.load(), world.env_dir)
+    assert "work/dsynth/packages" in finding and "is not a dev-env mount" in finding
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_missing_packages_refuse_before_anything_changes(world, tmp_path, dry_run):
+    own = own_packages(world, tmp_path)
+    (own / "packages").rmdir()
+    before, table = world.env_json(), list(world.table)
+    with pytest.raises(StateError, match="disk2/e/packages, the packages of e, is missing"):
+        world.rebase(dry_run=dry_run)
+    assert (world.env_json(), world.table) == (before, table)
+    assert world.calls["download"] == [] and world.calls["unmount"] == []
+
 
 def test_the_envs_own_mounts_are_not_busy(world):
     # construction is itself one of the env's writable mounts; v1 matched it.

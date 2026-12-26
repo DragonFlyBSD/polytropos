@@ -267,7 +267,17 @@ def test_no_fstat_is_not_taken_for_no_dsynth(env, monkeypatch):
     assert "refusing rather than assuming" in env.refused("packages-snapshot", "e", "gen1")
 
 
-def test_a_shell_and_a_crashed_builds_mounts_do_not_stop_it(env):
+def test_only_nullfs_mounts_are_looked_into(env, monkeypatch):
+    """A stat of a dead NFS mount does not come back."""
+    def same_directory(a, b):
+        raise AssertionError(a)
+    env.ok("packages-snapshot", "e", "gen1")
+    monkeypatch.setattr(packages, "same_directory", same_directory)
+    env.mounts = [Mount("server:/x", Path("/x"), options="nfs"), Mount("tmpfs", Path("/y"))]
+    env.ok("packages-restore", "e", "gen1", "before")
+
+
+def test_a_shell_and_a_crashed_builds_other_mounts_do_not_stop_it(env):
     env.holders = [[Holder("bash", "9", "root", str(env.root))]]
     env.mounts = [Mount("tmpfs", env.root / "work/dsynth/build/SL00/construction")]
     env.ok("packages-snapshot", "e", "gen1")
@@ -502,7 +512,7 @@ def test_the_generations_are_beside_what_dsynth_builds_into(env):
     ini = (env.root / "etc/dsynth/dsynth.ini").read_text()
     assert "Directory_packages= /work/dsynth/packages\n" in ini
     assert "Directory_repository= /work/dsynth/packages/All\n" in ini
-    assert packages.PackageDirs.of(env.state.writable_dir).packages == env.packages
+    assert packages.PackageDirs.of(env.state).packages == env.packages
 
 
 # -- dry runs and list -------------------------------------------------------

@@ -30,7 +30,8 @@ def env_dir(tmp_path, monkeypatch):
     deltaports = writable / "work" / "DeltaPorts"
     for d in (writable, deltaports):
         d.mkdir(parents=True)
-    fake_paths = worker.EnvPaths(env_dir=tmp_path, writable=writable)
+    fake_paths = worker.EnvPaths(
+        env_dir=tmp_path, writable=writable, packages=writable / "work/dsynth/packages")
     monkeypatch.setattr(worker, "env_paths", lambda env: fake_paths)
     return writable
 

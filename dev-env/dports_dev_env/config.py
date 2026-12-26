@@ -20,6 +20,7 @@ class DevEnvConfig:
     archives_dir: Path
     provisioned_bases_dir: Path
     envs_dir: Path
+    packages_dir: Path | None
     repos_dir: Path
     venvs_dir: Path
     generator_venvs_dir: Path
@@ -62,6 +63,13 @@ SETTINGS: list[Setting] = [
             "Provisioned bases. Default: <cache_root>/bases/p."),
     Setting("dev_env.envs_dir", "path", None,
             "The environments themselves. Default: <cache_root>/envs."),
+    Setting("dev_env.packages_dir", "path", None,
+            "Where new environments keep the packages dsynth builds, each in\n"
+            "<packages_dir>/<env>, with their generations. For another disk, or\n"
+            "a place a web server can read. Default: inside the environment.\n"
+            "\n"
+            "Read by create. An environment keeps the directory it was created\n"
+            "with, and destroy leaves that directory alone (poly-pc97)."),
     Setting("dev_env.repos_dir", "path", None,
             "Mirror clones. Default: <cache_root>/repos."),
     Setting("dev_env.generator_venvs_dir", "path", None,
@@ -214,6 +222,7 @@ def load_config() -> DevEnvConfig:
         configured = value(name)
         return Path(configured) if configured is not None else fallback
 
+    envs_dir = directory("envs_dir", cache_root / "envs")
     bootstrap = list(value("bootstrap_pkgs"))
     pkg_options = _pkg_options(list(value("pkg_options")))
     return DevEnvConfig(
@@ -221,7 +230,8 @@ def load_config() -> DevEnvConfig:
         bases_dir=bases_dir,
         archives_dir=directory("archives_dir", bases_dir / "archives"),
         provisioned_bases_dir=directory("provisioned_bases_dir", bases_dir / "p"),
-        envs_dir=directory("envs_dir", cache_root / "envs"),
+        envs_dir=envs_dir,
+        packages_dir=_packages_dir(value("packages_dir"), envs_dir),
         repos_dir=directory("repos_dir", cache_root / "repos"),
         venvs_dir=venvs_dir,
         generator_venvs_dir=directory("generator_venvs_dir",
@@ -256,6 +266,21 @@ def _positive(path: str, value: int) -> int:
     if int(value) <= 0:
         raise ConfigError(f"{path} must be a positive integer, got {value!r}")
     return int(value)
+
+
+def _packages_dir(value: Path | None, envs_dir: Path) -> Path | None:
+    """``value`` if environments can keep their packages there, else raise."""
+    if value is None:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        raise ConfigError(f"dev_env.packages_dir must be absolute: {path}")
+    if path.resolve(strict=False).is_relative_to(envs_dir.resolve(strict=False)):
+        # An environment there by its place: list would show it, and destroy
+        # of its name would delete it.
+        raise ConfigError(
+            f"dev_env.packages_dir must be outside the environments' directory {envs_dir}: {path}")
+    return path
 
 
 _WORLD = re.compile(r"host|latest|\d+\.\d+")

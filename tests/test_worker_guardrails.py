@@ -38,9 +38,9 @@ def env_dir(tmp_path, monkeypatch):
     for d in (writable, deltaports, dports, obj, dsynth_template):
         d.mkdir(parents=True)
 
-    # EnvPaths only carries env_dir + writable; deltaports/freebsd_ports
-    # are derived properties off ``writable``.
-    fake_paths = worker.EnvPaths(env_dir=tmp_path, writable=writable)
+    # deltaports/freebsd_ports are derived properties off ``writable``.
+    fake_paths = worker.EnvPaths(
+        env_dir=tmp_path, writable=writable, packages=writable / "work/dsynth/packages")
     monkeypatch.setattr(worker, "env_paths", lambda env: fake_paths)
     return writable
 

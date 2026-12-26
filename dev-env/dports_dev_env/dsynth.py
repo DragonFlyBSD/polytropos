@@ -10,6 +10,9 @@ from .state import EnvironmentState
 #: chroot: the ``Directory_packages`` written below.
 DSYNTH_PACKAGES_DIR = "/work/dsynth/packages"
 
+#: The same, relative to an env's root or its writable directory.
+PACKAGES_RELATIVE = DSYNTH_PACKAGES_DIR.removeprefix("/")
+
 #: The packages themselves: the ``Directory_repository`` written below.
 DSYNTH_REPO_DIR = f"{DSYNTH_PACKAGES_DIR}/All"
 
@@ -59,6 +62,13 @@ def dropped_packages(stdout: str | None) -> list[str]:
     return [line.split(" ", 1)[-1]
             for line in (stdout or "").splitlines()
             if line.startswith("DROPPED=")]
+
+
+def host_packages_dir(state: EnvironmentState) -> Path:
+    """``DSYNTH_PACKAGES_DIR`` of the env, as a directory on the host."""
+    if state.packages_dir is not None:
+        return state.packages_dir / "packages"
+    return state.writable_dir / PACKAGES_RELATIVE
 
 
 def dsynth_profile_name(state: EnvironmentState) -> str:

@@ -2,9 +2,13 @@
 
 Beside the directory dsynth builds into, on the host:
 
-    writable/work/dsynth/packages/             where dsynth builds
-    writable/work/dsynth/gens/<name>/          a generation, a frozen copy
-    writable/work/dsynth/gens/served -> <name> the one a web server serves
+    packages/             where dsynth builds
+    gens/<name>/          a generation, a frozen copy
+    gens/served -> <name> the one a web server serves
+
+All of it is in the env's writable/work/dsynth, or, for an env created with
+dev_env.packages_dir set, in its own directory there. In the second case
+``packages`` is mounted where the first has it (poly-pc97).
 
 A generation is a hard-linked copy. dsynth writes a new package beside the
 old one and renames it into place, so building in ``packages`` never changes
@@ -31,17 +35,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import DevEnvConfig
-from .dsynth import DSYNTH_PACKAGES_DIR
+from .dsynth import PACKAGES_RELATIVE, host_packages_dir
 from .errors import MountError, StateError, UsageError
 from .locks import CacheLock
 from .log import to_user
-from .mounts import holders_under, list_mounts
+from .mounts import Holder, holders_under, is_mounted, is_relative_to, list_mounts, same_directory, unmount
 from .rebase import job_findings, mounts_at_or_below, refuse_if_busy
+from .runtime import mount_env_packages
 from .session import refuse_in_flight
 from .state import EnvironmentState
 from .store import EnvironmentStore
-
-PACKAGES_RELATIVE = DSYNTH_PACKAGES_DIR.removeprefix("/")
 
 #: The link in ``gens`` a web server follows, so not a generation's name.
 SERVED = "served"
@@ -73,8 +76,8 @@ class PackageDirs:
         return self.gens / SERVED
 
     @classmethod
-    def of(cls, writable_dir: Path) -> PackageDirs:
-        return cls(writable_dir / PACKAGES_RELATIVE)
+    def of(cls, state: EnvironmentState) -> PackageDirs:
+        return cls(host_packages_dir(state))
 
     def generations(self) -> list[str]:
         if not self.gens.is_dir():
@@ -121,20 +124,21 @@ def restore(config: DevEnvConfig, store: EnvironmentStore, env: str,
         source = existing_generation(dirs, name)
         check_new_name(dirs, keep)
         check_packages(state, dirs)
-        refuse_if_busy(env, building(state))
+        refuse_if_busy(env, building(state, moving=True))
         kept = dirs.gens / keep
         if dry_run:
             to_user(f"would move {dirs.packages} to {kept} and replace it with a copy of {source}")
             return
         with linked_copy(source, dirs.new):
-            refuse_if_busy(env, building(state))
-            try:
-                dirs.packages.rename(kept)
-                dirs.new.rename(dirs.packages)
-            except BaseException:
-                if not dirs.packages.exists():
-                    kept.rename(dirs.packages)
-                raise
+            refuse_if_busy(env, building(state, moving=True))
+            with packages_unmounted(state):
+                try:
+                    dirs.packages.rename(kept)
+                    dirs.new.rename(dirs.packages)
+                except BaseException:
+                    if not dirs.packages.exists():
+                        kept.rename(dirs.packages)
+                    raise
     to_user(
         f"{env}: packages are a copy of generation {name}; the previous ones are now "
         f"generation {keep}")
@@ -166,7 +170,7 @@ def publish(config: DevEnvConfig, store: EnvironmentStore, env: str,
 
 
 def list_generations(store: EnvironmentStore, env: str) -> None:
-    dirs = PackageDirs.of(store.load(env).writable_dir)
+    dirs = PackageDirs.of(store.load(env))
     served = dirs.served()
     generations = dirs.generations()
     print(f"in {dirs.packages.parent}")
@@ -194,7 +198,7 @@ def changing(config: DevEnvConfig, store: EnvironmentStore,
         state = store.load(env)
         refuse_in_flight(state)
         try:
-            yield state, PackageDirs.of(state.writable_dir)
+            yield state, PackageDirs.of(state)
         except OSError as exc:
             raise StateError(f"{env}: {exc}") from exc
 
@@ -223,18 +227,51 @@ def check_packages(state: EnvironmentState, dirs: PackageDirs) -> None:
             f"{dirs.packages} is missing. If a restore was interrupted, the packages are in "
             f"{dirs.gens}, under the name they were to be kept as (by default the date and "
             "time): move them back")
-    for mount in mounts_at_or_below(list_mounts(), state.root_dir / PACKAGES_RELATIVE):
+    target = (state.root_dir / PACKAGES_RELATIVE).resolve(strict=False)
+    for mount in mounts_at_or_below(list_mounts(), target):
+        if state.packages_dir is not None and mount.target == target:
+            if same_directory(target, dirs.packages):
+                continue
+            raise StateError(
+                f"{target} does not show {dirs.packages}, so dsynth builds into another "
+                "directory; unmount it, and the next session mounts the right one")
         raise StateError(
             f"{mount.source} is mounted at {mount.target}, so dsynth does not build into "
             f"{dirs.packages}")
 
 
-def building(state: EnvironmentState) -> list[str]:
+@contextmanager
+def packages_unmounted(state: EnvironmentState) -> Iterator[None]:
+    """With the packages of an env that mounts them unmounted, and mounted
+    again afterwards if they were: DragonFly does not rename a directory that
+    is mounted somewhere (EINVAL).
+
+    So a session that mounts them meanwhile makes the rename fail, and never
+    ends up showing the generation the packages became.
+    """
+    if state.packages_dir is None:
+        yield
+        return
+    target = state.root_dir / PACKAGES_RELATIVE
+    mounted = is_mounted(target)
+    try:
+        if mounted and not unmount(target):
+            raise UsageError(f"cannot unmount {target}: a process holds it. Nothing was changed")
+        yield
+    finally:
+        if mounted:
+            mount_env_packages(state)
+
+
+def building(state: EnvironmentState, *, moving: bool = False) -> list[str]:
     """What may be changing the env's packages: a job, or a dsynth.
 
     Not rebase.busy_findings, which wants the env empty: an open shell, or
     the runner's health probe once a minute, changes no package. Nor dsynth's
     worker mounts, which a crashed run leaves behind.
+
+    ``moving`` is for a caller that renames the packages' directory, and adds
+    what keeps it in place.
     """
     findings = job_findings(state)
     try:
@@ -244,6 +281,33 @@ def building(state: EnvironmentState) -> list[str]:
     pids = sorted({holder.pid for holder in holders if holder.cmd.startswith("dsynth")}, key=int)
     if pids:
         findings.append(f"dsynth is running in the env (pid {', '.join(pids)})")
+    if moving:
+        findings += holding(state, [holder for holder in holders if holder.pid not in pids])
+    return findings
+
+
+def holding(state: EnvironmentState, holders: list[Holder]) -> list[str]:
+    """What keeps the env's packages from being renamed: another mount of
+    them, or, when the env has them mounted itself, a process in there that
+    keeps them from being unmounted (packages_unmounted)."""
+    findings = []
+    directory = host_packages_dir(state)
+    target = state.root_dir.resolve(strict=False) / PACKAGES_RELATIVE
+    # dsynth mounts them in every slot. Only nullfs mounts are looked at: a
+    # stat of a dead NFS one would hang.
+    elsewhere = [str(mount.target) for mount in list_mounts()
+                 if mount.target != target and (mount.options or "").startswith("null")
+                 and same_directory(mount.target, directory)]
+    if elsewhere:
+        more = f" and {len(elsewhere) - 1} more" if len(elsewhere) > 1 else ""
+        findings.append(
+            f"{directory} is also mounted at {elsewhere[0]}{more}. When a crashed dsynth left "
+            "that, `dsynth cleanup` in the env unmounts it")
+    if state.packages_dir is not None:
+        inside = {f"{holder.cmd} (pid {holder.pid})" for holder in holders
+                  if is_relative_to(Path(holder.path), target)}
+        if inside:
+            findings.append(f"inside {target}: {', '.join(sorted(inside))}; leave it first")
     return findings
 
 

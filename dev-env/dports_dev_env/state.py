@@ -74,6 +74,10 @@ class EnvironmentState:
     runtime: RuntimeState
     initial_compose: InitialComposeState | None = None
     failure: FailureState | None = None
+    #: The env's own directory under dev_env.packages_dir, holding dsynth's
+    #: packages and their generations, as it was when the env was created.
+    #: None: they are inside the env (poly-pc97).
+    packages_dir: Path | None = None
 
     @property
     def oracle_profile(self) -> str:
@@ -98,6 +102,7 @@ def state_to_json(state: EnvironmentState) -> dict[str, object]:
     data = asdict(state)
     data["root_dir"] = str(state.root_dir)
     data["writable_dir"] = str(state.writable_dir)
+    data["packages_dir"] = str(state.packages_dir) if state.packages_dir else None
     return data
 
 
@@ -174,6 +179,7 @@ def state_from_json(data: dict[str, object]) -> EnvironmentState:
         ),
         initial_compose=initial_compose,
         failure=failure,
+        packages_dir=Path(_require_str(data, "packages_dir")) if data.get("packages_dir") else None,
     )
 
 

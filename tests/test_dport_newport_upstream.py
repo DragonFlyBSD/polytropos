@@ -143,7 +143,8 @@ def env_dir(tmp_path, monkeypatch):
     newport = writable / "work" / "DeltaPorts" / "ports" / "devel" / "thing" / "newport"
     newport.mkdir(parents=True)
     (newport / "pkg-plist").write_text("bin/thing\n")
-    fake = worker.EnvPaths(env_dir=tmp_path, writable=writable)
+    fake = worker.EnvPaths(
+        env_dir=tmp_path, writable=writable, packages=writable / "work/dsynth/packages")
     monkeypatch.setattr(worker, "env_paths", lambda env: fake)
     return newport
 

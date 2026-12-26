@@ -5,9 +5,11 @@ import shutil
 from pathlib import Path
 
 from .config import Config
-from .errors import ProvisionError
+from .dsynth import PACKAGES_RELATIVE, host_packages_dir
+from .errors import ProvisionError, StateError
 from .log import warn
-from .mounts import mount_null, mount_procfs
+from .mounts import mount_null, mount_procfs, same_directory
+from .state import EnvironmentState
 
 
 MAX_STATFS_MOUNT_TARGET_LEN = 79
@@ -80,18 +82,47 @@ def mount_env_root(provisioned_root: Path, env_dir: Path, root_dir: Path) -> Non
     mount_env_writable_dirs(env_dir, root_dir)
 
 
+def require_env_packages(state: EnvironmentState) -> None:
+    """Refuse an env whose own packages directory is gone.
+
+    Made again it would be empty, and dsynth would start from nothing
+    without a word.
+    """
+    if state.packages_dir is not None and not host_packages_dir(state).is_dir():
+        raise StateError(
+            f"{host_packages_dir(state)}, the packages of {state.name}, is missing: its disk is "
+            f"not mounted, or a restore was interrupted (`packages-list {state.name}`)")
+
+
+def mount_env_packages(state: EnvironmentState) -> None:
+    """Mount the env's directory under dev_env.packages_dir, if it has one,
+    where dsynth keeps its packages. Goes on top of the env's /work."""
+    if state.packages_dir is None:
+        return
+    require_env_packages(state)
+    source, target = host_packages_dir(state), state.root_dir / PACKAGES_RELATIVE
+    mount_null_checked(source, target)
+    if not same_directory(target, source):
+        raise StateError(
+            f"{target} does not show {source}, so dsynth would build into another directory; "
+            "unmount it and run this again")
+
+
 #: Mounted by prepare_root_runtime, relative to the env root.
 RUNTIME_MOUNTS = ["dev", "proc", "usr/distfiles", "work/repos"]
 
 
-def env_mount_targets(root_dir: Path) -> set[Path]:
-    """Every mount target the dev-env makes for the env at ``root_dir``.
+def env_mount_targets(root_dir: Path, packages_dir: Path | None = None) -> set[Path]:
+    """Every mount target the dev-env makes for the env at ``root_dir``,
+    whose own directory under dev_env.packages_dir is ``packages_dir``.
 
     Anything else under the env was mounted by hand, and an unmount of the
     whole env would take it down without anything putting it back.
     """
     root_dir = root_dir.resolve(strict=False)
     relative = [target for _source, target, _mode in WRITABLE_DIRS] + RUNTIME_MOUNTS
+    if packages_dir is not None:
+        relative.append(PACKAGES_RELATIVE)
     return {root_dir} | {root_dir / name for name in relative}
 
 

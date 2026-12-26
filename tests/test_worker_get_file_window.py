@@ -38,7 +38,8 @@ def env_dir(tmp_path, monkeypatch):
 
     writable = tmp_path / "writable"
     (writable / "work").mkdir(parents=True)
-    fake = worker.EnvPaths(env_dir=tmp_path, writable=writable)
+    fake = worker.EnvPaths(
+        env_dir=tmp_path, writable=writable, packages=writable / "work/dsynth/packages")
     monkeypatch.setattr(worker, "env_paths", lambda env: fake)
     return writable
 

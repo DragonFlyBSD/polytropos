@@ -10,7 +10,13 @@ from .errors import UsageError
 from .helpers import HELPER_BIN_DIR, build_env_dict, write_helper_scripts, write_shell_rc
 from .log import info, warn
 from .mounts import mounts_under
-from .runtime import mount_env_root, mount_env_writable_dirs, prepare_env_writable_dirs, prepare_root_runtime
+from .runtime import (
+    mount_env_packages,
+    mount_env_root,
+    mount_env_writable_dirs,
+    prepare_env_writable_dirs,
+    prepare_root_runtime,
+)
 from .state import EnvironmentState
 from .store import EnvironmentStore
 
@@ -85,6 +91,7 @@ class EnvironmentSession:
         if mounts_under(state.root_dir):
             prepare_env_writable_dirs(env_dir)
             mount_env_writable_dirs(env_dir, state.root_dir)
-            return
-        provisioned_root = find_ready_provisioned_base(self.config, state.provisioned_base_id)
-        mount_env_root(provisioned_root, env_dir, state.root_dir)
+        else:
+            provisioned_root = find_ready_provisioned_base(self.config, state.provisioned_base_id)
+            mount_env_root(provisioned_root, env_dir, state.root_dir)
+        mount_env_packages(state)

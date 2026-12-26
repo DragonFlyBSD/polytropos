@@ -81,6 +81,15 @@ class Holder:
     path: str
 
 
+def same_directory(a: Path, b: Path) -> bool:
+    """By device and inode, which a DragonFly nullfs mount passes through."""
+    try:
+        sa, sb = a.stat(), b.stat()
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
 def holders_under(root: Path) -> list[Holder]:
     """Processes whose root, cwd or an open file is at or below ``root``.
 

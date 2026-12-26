@@ -37,13 +37,14 @@ from .base import (
 )
 from .builder import now_utc
 from .config import DevEnvConfig
+from .dsynth import host_packages_dir
 from .errors import DevEnvError, MountError, ProvisionError, StateError, UsageError
 from .layout import PORTS_LINK_IDLE_TARGET, PORTS_RELATIVE
 from .locks import CacheLock
 from .log import error, info, phase, to_user, warn
-from .mounts import Mount, holders_under, is_relative_to, list_mounts, unmount_under
+from .mounts import Mount, holders_under, is_relative_to, list_mounts, same_directory, unmount_under
 from .provision import BaseProvisioner
-from .runtime import env_mount_targets
+from .runtime import env_mount_targets, require_env_packages
 from .session import EnvironmentSession, refuse_in_flight
 from .state import EnvironmentState, state_path
 from .store import EnvironmentStore
@@ -103,6 +104,7 @@ def _rebase(
             f"environment {name} is marked failed: its create never finished, "
             "so a rebase cannot make it ready. Destroy it and create it again."
         )
+    require_env_packages(entry)
     env_dir = store.env_dir(name)
     old_id = entry.provisioned_base_id
     current_asset = current_world(config, old_id)
@@ -208,7 +210,7 @@ def _rebase(
     to_user(f"==> {name}: {current_asset} -> {target.asset}")
     to_user(f"    base {old_id} -> {target.base_id}")
     to_user(
-        "    packages built on the old world stay in writable/work/dsynth/packages; clear them "
+        f"    packages built on the old world stay in {host_packages_dir(state)}; clear them "
         f"after a big jump (`packages-snapshot {name}` first keeps a copy that "
         "`packages-restore` can bring back)"
     )
@@ -311,7 +313,7 @@ def busy_findings(state: EnvironmentState, env_dir: Path, *, unmounting: bool = 
     root = state.root_dir.resolve(strict=False)
 
     build = root / DSYNTH_BUILD_RELATIVE
-    own = env_mount_targets(root)
+    own = env_mount_targets(root, state.packages_dir)
     workers = 0
     for mount in mounts_at_or_below(list_mounts(), env_dir):
         if is_relative_to(mount.target, build) and mount.target != build:
@@ -366,14 +368,6 @@ def check_root_source(config: DevEnvConfig, state: EnvironmentState, base_id: st
     if not same_directory(root, expected):
         raise StateError(f"{root} is not mounted from {expected}")
     info(f"{root} is mounted from {expected}")
-
-
-def same_directory(a: Path, b: Path) -> bool:
-    try:
-        sa, sb = a.stat(), b.stat()
-    except OSError:
-        return False
-    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
 def report_dry_run(

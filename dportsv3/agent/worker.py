@@ -104,6 +104,9 @@ class EnvPaths:
     """Host-side paths for a dev-env."""
     env_dir: Path
     writable: Path
+    #: The packages dsynth builds. Not always in ``writable``: an env created
+    #: with dev_env.packages_dir mounts them from elsewhere.
+    packages: Path
 
     @property
     def deltaports(self) -> Path:
@@ -163,7 +166,11 @@ def env_paths(env: str) -> EnvPaths:
     p2 = _run_dev_env("path", env, "--writable")
     if p2.returncode != 0:
         raise RuntimeError(f"dev-env path --writable failed: {(p2.stderr or p2.stdout).strip()}")
-    return EnvPaths(env_dir=Path(p1.stdout.strip()), writable=Path(p2.stdout.strip()))
+    p3 = _run_dev_env("path", env, "--packages")
+    if p3.returncode != 0:
+        raise RuntimeError(f"dev-env path --packages failed: {(p3.stderr or p3.stdout).strip()}")
+    return EnvPaths(env_dir=Path(p1.stdout.strip()), writable=Path(p2.stdout.strip()),
+                    packages=Path(p3.stdout.strip()))
 
 
 def note(env: str, text: str) -> dict:
@@ -208,11 +215,15 @@ def _resolve_chroot_path(paths: EnvPaths, chroot_path: str) -> Path:
     """
     if not (chroot_path == "/work" or chroot_path.startswith("/work/")):
         raise ValueError(f"path must be under /work (got {chroot_path!r})")
-    rel = chroot_path.lstrip("/")  # "work/..."
-    resolved = (paths.writable / rel).resolve()
-    writable_root = paths.writable.resolve()
+    root, rel = paths.writable, chroot_path.lstrip("/")  # "work/..."
+    norm = Path(os.path.normpath(chroot_path))
+    if norm.is_relative_to(DSYNTH_PACKAGES_DIR):
+        # Mounted over an empty directory of the overlay when the env keeps
+        # its packages elsewhere (poly-pc97).
+        root, rel = paths.packages, str(norm.relative_to(DSYNTH_PACKAGES_DIR))
+    resolved = (root / rel).resolve()
     try:
-        resolved.relative_to(writable_root)
+        resolved.relative_to(root.resolve())
     except ValueError as exc:
         raise ValueError(f"path escapes writable overlay: {chroot_path!r}") from exc
     return resolved
@@ -3152,7 +3163,8 @@ TOOL_BIN = "/work/polytropos/bin/dportsv3"
 # dsynth's package repository in the env, and the script that drops a port's
 # packages from it — copies of ``dports_dev_env.dsynth``'s, pinned by the same
 # test. The script's comment there says what it does and why (poly-jao2).
-DSYNTH_REPO_DIR = "/work/dsynth/packages/All"
+DSYNTH_PACKAGES_DIR = "/work/dsynth/packages"
+DSYNTH_REPO_DIR = f"{DSYNTH_PACKAGES_DIR}/All"
 _DROP_PACKAGES_SH = """\
 repo=$1
 shift

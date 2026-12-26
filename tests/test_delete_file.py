@@ -35,8 +35,8 @@ def env(tmp_path, monkeypatch):
         (port / rel).parent.mkdir(parents=True, exist_ok=True)
         (port / rel).write_text("patch\n")
     (port / "overlay.dops").write_text(OVERLAY)
-    monkeypatch.setattr(worker, "env_paths", lambda e: SimpleNamespace(
-        deltaports=deltaports, writable=tmp_path / "writable"))
+    monkeypatch.setattr(worker, "env_paths", lambda e: worker.EnvPaths(
+        env_dir=tmp_path, writable=tmp_path / "writable", packages=tmp_path / "packages"))
     state = SimpleNamespace(head=OVERLAY, committed={
         f"ports/devel/thing/{rel}" for rel in STARTED})
     monkeypatch.setattr(worker, "_committed_paths",

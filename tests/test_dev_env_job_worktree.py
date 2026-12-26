@@ -99,6 +99,9 @@ def test_worker_layout_agrees_with_dev_env():
     # cleanup runs, against the repository dsynth.ini names.
     from dports_dev_env import dsynth
     assert worker.DSYNTH_REPO_DIR == dsynth.DSYNTH_REPO_DIR
+    # Where the file tools look for the packages of an env that keeps them
+    # elsewhere (poly-pc97).
+    assert worker.DSYNTH_PACKAGES_DIR == dsynth.DSYNTH_PACKAGES_DIR
     assert worker._DROP_PACKAGES_SH == dsynth.DROP_PACKAGES_SH
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from .base import ensure_base_archive, published_world_sha256, select_world, validate_world_asset
 from .chroot import ChrootRunner
 from .config import DevEnvConfig, ensure_cache_dirs
-from .dsynth import write_dsynth_config
+from .dsynth import PACKAGES_RELATIVE, write_dsynth_config
 from .errors import CommandError, DevEnvError, UsageError
 from .helpers import write_shell_rc
 from .layout import (
@@ -33,7 +33,7 @@ from .names import default_env_name, target_to_branch
 from .pkg_repositories import catalogue_digests
 from .provision import BaseProvisioner
 from .repos import RepoCache
-from .runtime import mount_env_root, prepare_root_runtime
+from .runtime import check_mount_target_length, mount_env_packages, mount_env_root, prepare_root_runtime
 from .state import STATE_SCHEMA, EnvironmentState, FailureState, InitialComposeState, RepoState, RuntimeState, SourceState
 from .store import EnvironmentStore
 from .venv import GeneratorVenvCache
@@ -96,8 +96,9 @@ class EnvironmentBuilder:
         with CacheLock(self.config.locks_dir, f"env-{self.env_name}"):
             if self.env_dir.exists():
                 raise UsageError(f"environment already exists: {self.env_name}")
-            self.env_dir.mkdir(parents=True)
             state = self.initial_state(provisioned_base_id="")
+            self.prepare_packages_dir(state)
+            self.env_dir.mkdir(parents=True)
             self.store.save(state)
             try:
                 with step_timer(f"create environment {self.env_name}"):
@@ -134,6 +135,7 @@ class EnvironmentBuilder:
         phase("[4/7] Mounting throwaway chroot root from provisioned base")
         with step_timer("create throwaway chroot root"):
             mount_env_root(provisioned_base.root, self.env_dir, self.root_dir)
+            mount_env_packages(state)
             prepare_root_runtime(self.config, self.root_dir)
 
         phase("[5/7] Seeding env-local source trees and writing runtime config")
@@ -304,6 +306,39 @@ class EnvironmentBuilder:
                         ) from None
         subphase(f"{self.world_asset}: {reason}")
 
+    def prepare_packages_dir(self, state: EnvironmentState) -> None:
+        """Make the env's directory under dev_env.packages_dir, or take the
+        one a destroyed env of this name left (poly-pc97).
+
+        Before the env exists: a place that cannot be used, found later,
+        would leave a failed env behind.
+        """
+        if state.packages_dir is None:
+            return
+        # The longest path the env mounts at.
+        check_mount_target_length(state.root_dir / PACKAGES_RELATIVE)
+        # packages.py imports this module, through rebase.
+        from .packages import PackageDirs
+
+        dirs = PackageDirs.of(state)
+        generations = dirs.generations()
+        if dirs.packages.is_symlink():
+            raise UsageError(f"{dirs.packages} is a symlink; it has to be the directory itself")
+        if generations and not dirs.packages.is_dir():
+            raise UsageError(
+                f"{dirs.gens} has generations, but {dirs.packages} is missing: a restore was "
+                "interrupted. Move the one that holds the packages back, or move "
+                f"{state.packages_dir} away")
+        try:
+            dirs.packages.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise UsageError(f"cannot make {dirs.packages}: {exc.strerror}") from exc
+        if generations or any((dirs.packages / "All").glob("*")):
+            warn(
+                f"{state.packages_dir} still has the packages of an earlier {state.name}, and "
+                "this env uses them. Clear them if they were built on another world "
+                f"(`packages-snapshot {state.name}` first keeps a copy)")
+
     def clone_freebsd(self, repos: RepoCache, mirror: Path, branch: str) -> None:
         """Clone the branch, then move it to --freebsd-ref's commit if one was given.
 
@@ -343,6 +378,7 @@ class EnvironmentBuilder:
             ),
             runtime=RuntimeState(host_distdir=str(self.config.host_distdir), oracle_profile=self.options.oracle_profile),
             initial_compose=InitialComposeState("not-run", created_at),
+            packages_dir=self.config.packages_dir / self.env_name if self.config.packages_dir else None,
         )
 
     def compose_inside_env(self, state: EnvironmentState) -> None:
