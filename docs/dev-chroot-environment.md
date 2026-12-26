@@ -316,7 +316,8 @@ env. `dev-env path <env> --packages` prints the directory, wherever it is.
 - The directory has to be absolute, and outside `envs_dir`.
 - An env keeps the directory it was created with (`packages_dir` in its
   `env.json`). Changing the setting changes only envs created afterwards, and
-  an env created without it keeps its packages inside.
+  an env created without it keeps its packages inside until you
+  [point it elsewhere](#an-env-that-already-exists).
 - `destroy` leaves `<packages_dir>/<env>` alone and prints where it is. An
   env created later with the same name uses the packages it finds there, and
   says so. Remove the directory yourself when you no longer want them.
@@ -325,6 +326,23 @@ env. `dev-env path <env> --packages` prints the directory, wherever it is.
   one in its place would make dsynth build everything again.
 - `packages-restore` has to unmount the packages for a moment, so it refuses
   while a process is inside `/work/dsynth/packages`.
+
+### An Env That Already Exists
+
+Point it at a directory by hand, with nothing running in the env:
+
+1. Make the directory, with a `packages` directory in it:
+   `mkdir -p /bigdisk/packages/2026Q4/packages`. Move the env's packages
+   there, or leave it empty and let dsynth build them again.
+2. Set `"packages_dir": "/bigdisk/packages/2026Q4"` in the env's `env.json`
+   (`dev-env path <env>` prints where that is). An older env has no such
+   line; add it.
+3. Enter the env. The directory is mounted from then on.
+
+What is left in `writable/work/dsynth/packages` is hidden by the mount but
+still takes space, so remove it before step 3. To change from one directory
+to another, unmount `<env>/root/work/dsynth/packages` as well before entering
+the env; it refuses otherwise.
 
 ## List
 
